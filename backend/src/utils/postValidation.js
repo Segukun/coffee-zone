@@ -49,7 +49,7 @@ export function validatePostId(value) {
   return value;
 }
 
-export function validatePostPagination(query = {}) {
+export function validatePostPagination(query = {}, resource = 'posts') {
   if (!isType(query, 'object') || Object.keys(query).some(field => !['page', 'limit'].includes(field))) {
     throw new AppError('Provide only page and limit query parameters.', 400, 'VALIDATION_ERROR');
   }
@@ -67,7 +67,7 @@ export function validatePostPagination(query = {}) {
   const skip = (values.page - 1) * values.limit;
   if (!Number.isSafeInteger(skip) || skip > MAX_POST_SKIP) {
     throw new AppError('Pagination exceeds the supported range.', 400, 'VALIDATION_ERROR', [
-      { field: 'page', message: `The requested offset must not exceed ${MAX_POST_SKIP} posts.` },
+      { field: 'page', message: `The requested offset must not exceed ${MAX_POST_SKIP} ${resource}.` },
     ]);
   }
   return { ...values, skip };

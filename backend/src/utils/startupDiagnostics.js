@@ -14,6 +14,7 @@ const tlsCodes = new Set([
 const errorCodes = new Set([
   ...Object.keys(constants.errno), ...dnsCodes, ...tlsCodes, 'MONGODB_URI_MISSING',
   'MONGODB_URI_INVALID', 'AUTH_CONFIG_ERROR', 'SECURITY_CONFIG_ERROR',
+  'MONGODB_TRANSACTIONS_UNSUPPORTED',
 ]);
 const operations = new Set(['querySrv', 'queryTxt', 'getaddrinfo', 'connect']);
 
@@ -55,6 +56,9 @@ export default function getStartupDiagnostics(error, stage = 'database') {
   if (records.some(({ code }) => code === 'MONGODB_URI_MISSING')) {
     category = 'CONFIGURATION_ERROR';
     hint = 'Set MONGODB_URI in backend/.env or the process environment.';
+  } else if (records.some(({ code }) => code === 'MONGODB_TRANSACTIONS_UNSUPPORTED')) {
+    category = 'TRANSACTION_SUPPORT_ERROR';
+    hint = 'Use a transaction-capable MongoDB replica set or mongos with sessions. No nontransactional fallback is allowed.';
   } else if (records.some(({ code }) => ['MONGODB_URI_INVALID', 'AUTH_CONFIG_ERROR', 'SECURITY_CONFIG_ERROR'].includes(code))) {
     category = 'CONFIGURATION_ERROR';
     hint = 'Review backend environment configuration, including authentication and security settings.';

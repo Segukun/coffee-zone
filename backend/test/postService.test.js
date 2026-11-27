@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
 import Post from '../src/models/Post.js';
 import User from '../src/models/User.js';
+import Comment from '../src/models/Comment.js';
 import { createPost, deletePost, getFeed, getPost, getUserPosts } from '../src/services/postService.js';
 
 const userId = new mongoose.Types.ObjectId().toString();
@@ -55,17 +56,24 @@ test('posts by user normalize the username and distinguish a missing user', asyn
   await assert.rejects(getUserPosts(' OWNER ', {}), { statusCode: 404, code: 'USER_NOT_FOUND' });
   assert.deepEqual(mock.mock.calls[0].arguments, [{ username: 'owner' }]);
 });
-test('successful deletion includes ownership in the database mutation and avoids a second lookup', async context => {
-  const { mock } = mockQuery(context, Post, 'findOneAndDelete', { _id: postId });
+test('successful deletion includes ownership and cascades comments in the same transaction without another Post lookup', async context => {
+  const session = {};
+  context.mock.method(mongoose.connection, 'transaction', async work => work(session));
+  const { mock, query } = mockQuery(context, Post, 'findOneAndDelete', { _id: postId });
+  const cleanup = mockQuery(context, Comment, 'deleteMany', { deletedCount: 2 });
   const exists = context.mock.method(Post, 'exists', async () => { throw new Error('Unexpected lookup'); });
   assert.equal(await deletePost(postId, userId), undefined);
   assert.deepEqual(mock.mock.calls[0].arguments, [{ _id: postId, author: userId }]);
+  assert.deepEqual(cleanup.mock.mock.calls[0].arguments, [{ post: postId }]);
+  assert.equal(query.getOptions().session, session);
+  assert.equal(cleanup.query.getOptions().session, session);
   assert.equal(exists.mock.callCount(), 0);
 });
 for (const exists of [true, false]) {
   test(`unmatched delete returns ${exists ? '403 for another author' : '404 for absent post'}`, async context => {
+    context.mock.method(mongoose.connection, 'transaction', async work => work({}));
     mockQuery(context, Post, 'findOneAndDelete', null);
-    context.mock.method(Post, 'exists', async () => exists ? { _id: postId } : null);
+    mockQuery(context, Post, 'exists', exists ? { _id: postId } : null);
     await assert.rejects(deletePost(postId, userId), { statusCode: exists ? 403 : 404, code: exists ? 'POST_FORBIDDEN' : 'POST_NOT_FOUND' });
   });
 }

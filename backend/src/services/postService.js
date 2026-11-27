@@ -1,5 +1,7 @@
 import Post from '../models/Post.js';
 import User from '../models/User.js';
+import Comment from '../models/Comment.js';
+import { runTransaction } from '../config/databaseTransactions.js';
 import AppError from '../utils/AppError.js';
 import { isObjectId } from '../utils/validationUtils.js';
 import { normalizeUsername } from '../utils/userValidation.js';
@@ -51,9 +53,13 @@ export async function getUserPosts(value, query, viewerId) {
 export async function deletePost(id, userId) {
   validatePostId(id);
   if (!isObjectId(userId)) throw new AppError('Authentication required.', 401, 'UNAUTHORIZED');
-  // Ownership is part of the mutation, not just a separate read-time check.
-  const deleted = await Post.findOneAndDelete({ _id: id, author: userId }).select('_id').lean().exec();
-  if (deleted) return;
-  if (!await Post.exists({ _id: id })) throw notFound();
-  throw new AppError('Only the author can delete this post.', 403, 'POST_FORBIDDEN');
+  return runTransaction(async session => {
+    // Ownership remains part of the mutation. The Post write also serializes comment creation.
+    const deleted = await Post.findOneAndDelete({ _id: id, author: userId }).select('_id').session(session).lean().exec();
+    if (!deleted) {
+      if (!await Post.exists({ _id: id }).session(session)) throw notFound();
+      throw new AppError('Only the author can delete this post.', 403, 'POST_FORBIDDEN');
+    }
+    await Comment.deleteMany({ post: id }).session(session).exec();
+  });
 }

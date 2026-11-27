@@ -1,6 +1,6 @@
 # API de publicaciones
 
-Implementación MVP de modelo, creación, feed, consulta, eliminación y publicaciones por usuario. Los mensajes públicos están en inglés. Se mantienen los envelopes existentes `{ "data": ... }` y `{ "error": ... }`.
+Implementación MVP de modelo, creación, feed, consulta, eliminación, publicaciones por usuario y likes. Los comentarios se documentan en [Comments API](comments-api.md). Los mensajes públicos están en inglés. Se mantienen los envelopes existentes `{ "data": ... }` y `{ "error": ... }`, incluyendo codeSnippet como string y language separado.
 
 ## Base de datos y compatibilidad
 
@@ -8,7 +8,7 @@ Implementación MVP de modelo, creación, feed, consulta, eliminación y publica
 
 Inspección de solo lectura de Atlas del 27/11/2026: `coffeezone` contiene `users`, `posts` y `comments`, cada una con cero documentos, sin validador de colección y con el índice estándar `_id_`. No hay documentos que convertir en esas colecciones. No se inspeccionaron ni trasladaron cuentas/documentos de la base `test`; no se considera una base descartable. Los usuarios que existan únicamente allí no quedan automáticamente disponibles en `coffeezone`.
 
-Los modelos reutilizan explícitamente `users` y `posts`. No se crea un modelo de comentarios ni otra colección. No se ejecutan migraciones, borrados de bases/colecciones ni `syncIndexes`. El arranque espera `User.init()` y `Post.init()`: puede agregar sus índices declarados, pero no elimina índices existentes. Si existe un conflicto de nombres/opciones de índices, se debe revisar antes de modificar datos o índices; no se resuelve borrándolos automáticamente. Los índices nuevos se verificaron en MongoDB temporal, sin aplicarlos a Atlas durante las pruebas.
+Los modelos reutilizan explícitamente `users`, `posts` y `comments`. No se ejecutan migraciones, borrados de bases/colecciones ni `syncIndexes`. El arranque verifica soporte transaccional y espera `User.init()`, `Post.init()` y `Comment.init()`: puede agregar sus índices declarados, pero no elimina índices existentes. Si existe un conflicto de nombres/opciones de índices, se debe revisar antes de modificar datos o índices; no se resuelve borrándolos automáticamente. Los índices nuevos se verificaron en MongoDB temporal, sin aplicarlos a Atlas durante las pruebas.
 
 ## Modelo Post e índices
 
@@ -49,14 +49,18 @@ URL base local por defecto: `http://localhost:3000/api`.
 | GET | `/posts/:id` | Pública, JWT opcional | 200 `{ data: { post } }` |
 | DELETE | `/posts/:id` | JWT obligatorio; solo autor | 204 sin body |
 | GET | `/users/:username/posts` | Pública, JWT opcional | 200 `{ data: { posts, pagination } }` |
+| PUT | `/posts/:id/like` | JWT obligatorio | 200 `{ data: { postId, likedByMe, likesCount } }` |
+| DELETE | `/posts/:id/like` | JWT obligatorio | 200, mismo contrato de estado |
 
-JWT opcional significa que puede omitirse Authorization. Si se envía el header, incluso vacío, se valida con el mismo middleware de autenticación: firma, expiración, algoritmo, subject y existencia del usuario. Un JWT inválido **no** se convierte silenciosamente en una solicitud invitada.
+Los endpoints de creación, listado y eliminación de comentarios son `/posts/:id/comments` y `/posts/:id/comments/:commentId`; sus contratos completos están en [Comments API](comments-api.md).
+
+JWT opcional significa que puede omitirse Authorization. Si se envía el header, incluso vacío, se valida con el mismo middleware de autenticación: firma, expiración, algoritmo, subject y existencia del usuario. Un JWT inválido **no** se convierte silenciosamente en una solicitud invitada. El middleware opcional previo se conserva sin cambios.
 
 ```http
 Authorization: Bearer <token obtenido con POST /api/auth/login>
 ```
 
-POST requiere `Content-Type: application/json`. GET y DELETE no necesitan body. Las respuestas de publicaciones incluyen `Cache-Control: no-store`, porque `likedByMe` puede depender del usuario. Los errores siguen el middleware global. CORS ahora permite DELETE además de GET, POST, PATCH y OPTIONS para los orígenes ya autorizados; no se ampliaron esos orígenes ni se habilitaron cookies.
+POST requiere `Content-Type: application/json`. GET y DELETE no necesitan body. Las respuestas de publicaciones incluyen `Cache-Control: no-store`, porque `likedByMe` puede depender del usuario. Los errores siguen el middleware global. CORS permite GET, POST, PUT, PATCH, DELETE y OPTIONS para los orígenes ya autorizados; no se ampliaron esos orígenes ni se habilitaron cookies.
 
 ## Representación pública común
 
@@ -116,6 +120,22 @@ Respuesta 201: `{ "data": { "post": <representación pública> } }`. Su autor es
 
 Errores propios: 400 VALIDATION_ERROR, 401 UNAUTHORIZED; también aplican errores globales de JSON, tamaño, Content-Type, CORS y almacenamiento.
 
+## PUT /api/posts/:id/like y DELETE /api/posts/:id/like
+
+Ambos requieren JWT, un ObjectId válido y un usuario/post existentes. No llevan campos de body (se admite `{}` vacío). Se rechazan userId, author, likes u otros campos enviados; los query parameters no permiten seleccionar otro usuario. La identidad se toma exclusivamente del JWT validado.
+
+PUT aplica `$addToSet: { likes: userId }`; DELETE aplica `$pull: { likes: userId }`. Son operaciones atómicas sobre Post, idempotentes y seguras ante solicitudes concurrentes: repetir PUT no duplica al usuario y repetir DELETE no decrementa un contador separado. Solo se modifica el like del solicitante. No se implementa un toggle ni likes de comentarios.
+
+Los dos devuelven **200**, incluso si no había nada que cambiar:
+
+```json
+{"data":{"postId":"507f1f77bcf86cd799439021","likedByMe":true,"likesCount":1}}
+```
+
+El estado proviene de la imagen posterior devuelta por `findByIdAndUpdate` con `returnDocument: 'after'`, no de una lectura preliminar. DELETE devuelve likedByMe=false y la cantidad restante de likes. Nunca se expone likes ni sus IDs. Los likes no modifican updatedAt; repetir una operación tampoco altera timestamps.
+
+Errores: 400 VALIDATION_ERROR para ID/campos inválidos, 401 UNAUTHORIZED y 404 POST_NOT_FOUND; errores inesperados conservan el envelope global seguro. No hace falta una transacción para modificar un único Post. Feed, detalle y publicaciones por usuario calculan likesCount y likedByMe desde el estado almacenado actualizado, manteniendo false para invitados.
+
 ## GET /api/posts: feed y paginación
 
 ```http
@@ -158,7 +178,7 @@ Requiere JWT y un ID válido. La mutación utiliza simultáneamente `_id` y `aut
 
 Respuesta exitosa: **204, sin JSON ni texto**. Si el post existe pero pertenece a otro usuario, devuelve 403 POST_FORBIDDEN. Si no existe, devuelve 404 POST_NOT_FOUND. Un ID inválido devuelve 400 y un JWT ausente/inválido, 401. Dos eliminaciones concurrentes del autor producen un éxito y un 404.
 
-La eliminación no altera usuarios ni otras publicaciones. **No elimina comentarios relacionados ni implementa cascadas**: esa política corresponde a la siguiente tarjeta. No se habilita ninguna API de comentarios en este trabajo. Antes de conectar comentarios reales, se debe implementar su limpieza y mantener commentsCount de forma transaccional junto con las altas/bajas de comentarios; actualmente permanece en cero para posts nuevos.
+La eliminación no altera usuarios ni otras publicaciones. Ahora elimina Post y **todos sus comentarios asociados en una misma transacción**, con la misma sesión y sin respuestas parciales. Si falla la limpieza, se restaura todo. La creación de comentarios escribe primero el mismo Post, por lo que una carrera creación/borrado genera conflicto/reintento y no deja comentarios huérfanos. Requiere MongoDB con transacciones, sin fallback a writes inconsistentes. La estrategia, rollback y mantenimiento de commentsCount se detallan en [Comments API](comments-api.md).
 
 ## GET /api/users/:username/posts
 
@@ -204,6 +224,7 @@ Ejemplo de validación:
 | 413 | HTTP_ERROR | Body superior al límite JSON; `Payload Too Large`. |
 | 415 | UNSUPPORTED_MEDIA_TYPE | POST con body sin Content-Type JSON. |
 | 500 | INTERNAL_SERVER_ERROR | `An unexpected server error occurred.`; sin detalles privados. |
+| 503 | INTERNAL_SERVER_ERROR | Uso independiente de createApp sin soporte de transacciones al borrar un post; sin fallback. El arranque normal rechaza esa configuración. |
 
 No se agregaron límites específicos para posts. Los límites existentes de registro/login permanecen activos y conservan 429/Retry-After. Los errores del parser o de CORS pueden ocurrir antes que la autenticación de ruta. No se imprimen cuerpos, snippets, JWT, emails privados ni errores crudos de MongoDB en logs.
 
@@ -216,10 +237,10 @@ Los componentes actuales usan una forma local distinta. La futura capa de servic
 - Enviar `codeSnippet` como string y `language` separado, extrayéndolos del objeto local `{ code, language }`.
 - Convertir el snippet plano recibido a ese objeto local cuando haya código.
 - Mapear `likedByMe` a `isLiked` y `author.avatar` a `author.avatarUrl` si se conserva el contrato visual actual.
-- Mostrar commentsCount sin fabricar arrays de comentarios; esta API todavía no devuelve comentarios.
+- Mostrar commentsCount sin fabricar arrays de comentarios; cargar la lista real mediante [Comments API](comments-api.md).
 - Filtrar por author.id en los usos locales que aún lo requieran y tolerar author=null para autores ausentes.
 - Adaptar o deshabilitar explícitamente el envío de adjuntos: attachments se rechaza, no hay endpoint de archivos y un post de solo adjuntos no es válido.
-- Respetar límites, paginación, estados de carga/errores y autorizar POST/DELETE con el JWT. No hay edición remota de posts, like mutations ni comentarios implementados.
+- Respetar límites, paginación y estados de carga/errores. Autorizar POST/PUT/DELETE con el JWT y usar los resultados de like/unlike. No hay edición remota de posts ni adjuntos implementados; los comentarios son planos.
 
 No se modificaron componentes, estilos, servicios ni datos del frontend.
 
@@ -246,9 +267,9 @@ npm test -- test/postValidation.test.js test/postModel.test.js test/postService.
 | `test/posts.integration.test.js` | HTTP con MongoDB real temporal: creación/persistencia, rechazos sin writes, JWT en cada ruta, likes públicos/personalizados, índices reales, orden/paginación, filtros de autor, IDs, eliminación, concurrencia, CORS DELETE y ausencia de N+1 medida con eventos del driver. |
 | `test/startup.test.js` | La URI original llega sin cambios a Mongoose y se selecciona explícitamente coffeezone. |
 
-La integración nueva inicia siempre un MongoMemoryServer local en 127.0.0.1, utiliza una base única `coffee_zone_posts_test_<uuid>` e ignora ambas variables MongoDB de aplicación/testing. Solo limpia documentos de esa base después de comprobar su nombre y cierra HTTP, Mongoose y el proceso temporal en finally. No carga `.env`, no usa la base existente `test`, no necesita datos reales ni borra bases/colecciones de Atlas.
+La integración de posts inicia siempre un MongoMemoryReplSet local en 127.0.0.1, utiliza una base única `coffee_zone_posts_test_<uuid>` e ignora ambas variables MongoDB de aplicación/testing. El replica set permite verificar la eliminación transaccional. Solo limpia documentos de esa base después de comprobar su nombre y cierra HTTP, Mongoose y el proceso temporal en finally. No carga `.env`, no usa la base existente `test`, no necesita datos reales ni borra bases/colecciones de Atlas.
 
-Resultado verificado el 27/11/2026: **175 pruebas nuevas reportadas por node:test** (incluye el contenedor HTTP); **480/480** en la suite principal, frente a 305 iniciales, y **8/8** en la integración existente. Sin fallos, cancelaciones ni omisiones. Las comprobaciones de Atlas fueron exclusivamente de lectura; no se realizaron POST/DELETE contra datos reales.
+Resultado original de Posts API, verificado el 27/11/2026: **175 pruebas nuevas reportadas por node:test** (incluye el contenedor HTTP); **480/480** en la suite principal, frente a 305 iniciales, y **8/8** en la integración existente. La ampliación de likes/comentarios mantiene esta regresión y llega a **635/635 + 8/8**, con 155 tests adicionales; las evidencias transaccionales están en [Comments API](comments-api.md). Sin fallos, cancelaciones ni omisiones. Las comprobaciones de Atlas fueron exclusivamente de lectura; no se realizaron POST/DELETE contra datos reales.
 
 | Tarjeta | Estado |
 | --- | --- |

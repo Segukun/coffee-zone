@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { createApp } from '../src/app.js';
 import { getSecurityConfig } from '../src/config/security.js';
 import Post from '../src/models/Post.js';
 import User from '../src/models/User.js';
+import Comment from '../src/models/Comment.js';
 import { configureAuth, serve } from '../test-support/authTestUtils.js';
 
 test('Posts API with an exclusively owned local MongoDB database', { timeout: 180000 }, async context => {
@@ -22,14 +23,14 @@ test('Posts API with an exclusively owned local MongoDB database', { timeout: 18
   let token;
   try {
     // Never use MONGODB_URI, MONGODB_TEST_URI, coffeezone or the existing database named test.
-    mongo = await MongoMemoryServer.create({ instance: { ip: '127.0.0.1' } });
+    mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, ip: '127.0.0.1', storageEngine: 'wiredTiger' } });
     await mongoose.connect(mongo.getUri(), { dbName: databaseName, monitorCommands: true });
-    await Promise.all([User.init(), Post.init()]);
+    await Promise.all([User.init(), Post.init(), Comment.init()]);
     http = await serve(createApp(getSecurityConfig({})));
     context.beforeEach(async () => {
       assert.equal(mongoose.connection.name, databaseName);
       assert.ok(databaseName.startsWith('coffee_zone_posts_test_'));
-      await Promise.all([Post.deleteMany({}), User.deleteMany({})]);
+      await Promise.all([Post.deleteMany({}), Comment.deleteMany({}), User.deleteMany({})]);
       [owner, other, emptyUser] = await User.create([
         { name: 'Owner User', username: 'owner', email: 'private-owner@example.test', passwordHash: 'private-owner-hash' },
         { name: 'Other User', username: 'other', email: 'private-other@example.test', passwordHash: 'private-other-hash' },
