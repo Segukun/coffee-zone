@@ -2,6 +2,7 @@ import './config/environment.js';
 import { validateStartupConfig } from './config/security.js';
 import connectDatabase from './config/database.js';
 import User from './models/User.js';
+import Post from './models/Post.js';
 import getStartupDiagnostics from './utils/startupDiagnostics.js';
 
 const startServer = async () => {
@@ -10,6 +11,7 @@ const startServer = async () => {
     const { default: app } = await import('./app.js');
     await connectDatabase();
     await User.init();
+    await Post.init();
 
     app.listen(port, (error) => {
       if (error) {

@@ -4,6 +4,7 @@ import { getSecurityConfig } from './config/security.js';
 import { createAuthLimiter, createCors, requireJsonBody } from './middlewares/securityMiddleware.js';
 import authRoutes from './routes/authRoutes.js';
 import userRoutes from './routes/userRoutes.js';
+import postRoutes from './routes/postRoutes.js';
 import notFoundMiddleware from './middlewares/notFoundMiddleware.js';
 import errorMiddleware from './middlewares/errorMiddleware.js';
 
@@ -30,6 +31,7 @@ export function createApp(config = getSecurityConfig()) {
 
   app.use('/api/auth', authRoutes);
   app.use('/api/users', userRoutes);
+  app.use('/api/posts', postRoutes);
 
   app.use(notFoundMiddleware);
   app.use(errorMiddleware);

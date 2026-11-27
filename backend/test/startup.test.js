@@ -28,7 +28,7 @@ test('database configuration rejects a missing URI before connecting', async (co
   }
 });
 
-test('database startup still passes the configured URI to Mongoose (mocked, no network)', async (context) => {
+test('database startup preserves the legacy URI and explicitly selects coffeezone (mocked, no network)', async (context) => {
   const previousValue = process.env.MONGODB_URI;
   const testUri = 'mongodb://test.invalid/coffee-zone';
   process.env.MONGODB_URI = testUri;
@@ -37,7 +37,7 @@ test('database startup still passes the configured URI to Mongoose (mocked, no n
   try {
     await connectDatabase();
     assert.equal(connectMock.mock.callCount(), 1);
-    assert.deepEqual(connectMock.mock.calls[0].arguments, [testUri]);
+    assert.deepEqual(connectMock.mock.calls[0].arguments, [testUri, { dbName: 'coffeezone' }]);
   } finally {
     restoreMongoUri(previousValue);
   }

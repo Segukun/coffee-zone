@@ -9,7 +9,8 @@ const connectDatabase = async () => {
     throw error;
   }
 
-  await mongoose.connect(mongoUri);
+  // Keep the legacy URI (including auth/TLS options) unchanged; choose the application database explicitly.
+  await mongoose.connect(mongoUri, { dbName: 'coffeezone' });
 
   console.log('MongoDB connected');
 };

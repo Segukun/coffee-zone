@@ -314,7 +314,7 @@ Invoke-RestMethod -Method Patch -Uri "$apiBase/api/users/me/password" -Headers $
 | `JSON_BODY_LIMIT_BYTES` | 16384 (16 KiB); configured range 1–1048576 bytes. |
 | `CORS_ORIGINS` | Development default: `http://localhost:5173,http://127.0.0.1:5173`. Production requires an explicit list of complete HTTP/S origins, no wildcard, credentials, path, query or fragment. |
 | CORS requests | Unknown or `null` Origin: 403. Clients without Origin work. Allowed origins receive reflected origin and `Vary: Origin`; credentials/cookies are not enabled. |
-| CORS preflight | OPTIONS supports GET/POST/PATCH and Content-Type/Authorization; 204 for allowed preflight; max age 600 seconds; does not consume login/register limits. Rate-limit response headers are exposed to browsers. |
+| CORS preflight | OPTIONS supports GET/POST/PATCH/DELETE and Content-Type/Authorization; 204 for allowed preflight; max age 600 seconds; does not consume login/register limits. Rate-limit response headers are exposed to browsers. DELETE is used by the [Posts API](posts-api.md), without changing the user endpoints. |
 | `TRUST_PROXY` | `false`; only explicitly configured proxy IPs/CIDRs are trusted. Never spoof `X-Forwarded-For` to test identities. IPv6 clients are grouped by /56 for rate limiting. |
 
 CORS controls browser access, not account identity. Own-profile/password routes have JWT authentication and no dedicated auth-attempt rate limiter. Existing shared error handling and security controls remain enabled in integration tests; functional test apps explicitly increase register/login quotas to avoid interfering with their storage assertions. Rate-limit boundary behavior is exercised separately in `test/security.test.js`.

@@ -9,7 +9,7 @@ export function createCors(config) {
       if (config.corsOrigins.includes(origin)) return callback(null, true);
       return callback(new AppError('Origin is not allowed.', 403, 'CORS_ORIGIN_DENIED'));
     },
-    methods: ['GET', 'POST', 'PATCH', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
     exposedHeaders: ['RateLimit', 'RateLimit-Policy', 'Retry-After'],
     credentials: false,

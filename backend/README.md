@@ -2,7 +2,7 @@
 
 Coffee Zone es una red social para desarrolladores y estudiantes de programación, con inspiración visual en X/Twitter y LinkedIn.
 
-Esta rama (`backend`) incluye registro, login con JWT, consulta y edición de perfiles, middleware de autenticación, health check, conexión a MongoDB, modelo `User`, validaciones reutilizables y manejo global de errores.
+Esta rama (`backend`) incluye registro, login con JWT, consulta y edición de perfiles, creación/feed/consulta/eliminación de publicaciones, middleware de autenticación, health check, conexión a MongoDB, modelos `User` y `Post`, validaciones reutilizables y manejo global de errores.
 
 ## Stack y entorno común
 
@@ -142,7 +142,7 @@ TRUST_PROXY=false
 | Variable | Uso |
 | --- | --- |
 | `PORT` | Puerto HTTP entero entre 1 y 65535. Por defecto `3000` cuando no está definido. Un valor vacío es inválido. |
-| `MONGODB_URI` | URI de conexión a MongoDB. |
+| `MONGODB_URI` | URI legacy de conexión a MongoDB, sin modificar. `config/database.js` selecciona explícitamente la base `coffeezone` mediante la opción `dbName`; no utiliza la base `test` aunque sea el default de la URI. |
 | `JWT_SECRET` | Secreto privado aleatorio de al menos 32 bytes. Se rechazan valores triviales repetidos y placeholders conocidos. Se valida antes del arranque y al firmar/verificar. |
 | `JWT_EXPIRES_IN` | Expiración positiva con unidad `s`, `m`, `h` o `d`, por ejemplo `30m`, `24h` o `1d`. Por defecto `1d`. |
 | `BCRYPT_ROUNDS` | Costo entero de 10 a 14. Por defecto 12. |
@@ -172,7 +172,7 @@ El script de desarrollo usa nodemon para reiniciar ante cambios. Para iniciar si
 npm start
 ```
 
-Ambos comandos muestran `Coffee Zone API running on port 3000` con la configuración local después de conectar a MongoDB y esperar la inicialización de los índices únicos del modelo `User`. Se necesita una `MONGODB_URI` válida y acceso a esa base de datos. Detener el proceso con `Ctrl+C` antes de ejecutar el otro comando en el mismo puerto.
+Ambos comandos muestran `Coffee Zone API running on port 3000` con la configuración local después de conectar a `coffeezone` y esperar la inicialización de índices de `User` y `Post`. Se necesita una `MONGODB_URI` válida y permisos sobre esa base e índices. Se preservan `users`, `posts`, `comments` y los índices compatibles; no se ejecutan migraciones ni se borran colecciones. Los usuarios de otra base no se trasladan automáticamente. Detener el proceso con `Ctrl+C` antes de ejecutar el otro comando en el mismo puerto.
 
 Probar `GET http://localhost:3000/api/health` en el navegador o con `curl.exe http://localhost:3000/api/health` en PowerShell. Responde con HTTP `200` y:
 
@@ -193,7 +193,7 @@ Probar `GET http://localhost:3000/api/health` en el navegador o con `curl.exe ht
 
 `CORS_ORIGINS` es una lista separada por comas de orígenes HTTP/HTTPS completos, por ejemplo `http://localhost:5173,https://coffee.example`. Cada origen debe tener únicamente esquema, host y puerto opcional. Rutas, query strings, credenciales, comodines y entradas vacías se rechazan. Los orígenes se normalizan mediante URL.
 
-En desarrollo, si la variable no está definida, se permiten `http://localhost:5173` y `http://127.0.0.1:5173`. En `NODE_ENV=production` la lista explícita es obligatoria. Los orígenes ajenos reciben 403 JSON con `CORS_ORIGIN_DENIED`. Las solicitudes sin Origin se procesan normalmente. Los preflights permitidos reciben 204 y admiten `Authorization` y `Content-Type`. Se permiten GET, POST, PATCH y OPTIONS y se exponen los headers de límites y reintento. La API utiliza Bearer JWT y mantiene las credenciales CORS desactivadas.
+En desarrollo, si la variable no está definida, se permiten `http://localhost:5173` y `http://127.0.0.1:5173`. En `NODE_ENV=production` la lista explícita es obligatoria. Los orígenes ajenos reciben 403 JSON con `CORS_ORIGIN_DENIED`. Las solicitudes sin Origin se procesan normalmente. Los preflights permitidos reciben 204 y admiten `Authorization` y `Content-Type`. Se permiten GET, POST, PATCH, DELETE y OPTIONS y se exponen los headers de límites y reintento. La API utiliza Bearer JWT y mantiene las credenciales CORS desactivadas.
 
 CORS controla qué respuestas puede leer JavaScript desde el navegador. Los clientes sin navegador pueden hacer solicitudes y deben pasar los mismos controles de autenticación y autorización.
 
@@ -410,6 +410,14 @@ Datos inválidos o contraseña nueva igual a la actual generan 400 `VALIDATION_E
 Los JWT ya emitidos siguen siendo válidos hasta su vencimiento. Cambiar la contraseña no cierra las sesiones que ya tengan tokens válidos. La respuesta de cambio no emite otro token. La revocación de sesiones queda para una mejora futura.
 
 `test/passwordChange.test.js` ejecuta los casos de autenticación, validación, privacidad, Login posterior, timestamps y actualizaciones concurrentes contra MongoDB temporal local. Forma parte de `npm test` y utiliza únicamente usuarios ficticios de ese proceso temporal.
+
+## Publicaciones
+
+El [contrato de publicaciones](docs/posts-api.md) documenta modelo, índices, selección de `coffeezone`, límites y adaptación futura del frontend. Implementa `POST /api/posts`, `GET /api/posts`, `GET /api/posts/:id`, `DELETE /api/posts/:id` y `GET /api/users/:username/posts`.
+
+Los writes requieren JWT; eliminar exige propiedad en el filtro de MongoDB. Las lecturas admiten invitados, pero rechazan todo Authorization inválido suministrado. El feed usa page/limit acotados, orden createdAt/_id descendente y una consulta de autores por lote. No hay mutaciones de likes, comentarios, adjuntos ni edición remota de posts. La limpieza de comentarios y sus contadores transaccionales corresponde a la siguiente tarjeta.
+
+`npm test` incluye las pruebas nuevas de validación, modelo, servicio y HTTP con una base local única `coffee_zone_posts_test_<uuid>`; no se utiliza la base de Atlas `test`. El documento enlazado incluye resultados y comandos para ejecutar solo esos casos.
 
 ## Diagnóstico seguro del arranque
 
