@@ -126,7 +126,7 @@ Respuesta de error:
 
 ## Variables de entorno
 
-Copiar `.env.example` a `.env` dentro de `backend/`. Completar `MONGODB_URI` y `JWT_SECRET`. Mantener la URI legacy funcional del entorno local.
+Si `.env` no existe, copiar `.env.example` a `.env` dentro de `backend/` y completar `MONGODB_URI` y `JWT_SECRET`. No sobrescribir el archivo existente. Mantener la URI legacy funcional del entorno local y la selección explícita de coffeezone.
 
 ```dotenv
 PORT=3000
@@ -422,7 +422,15 @@ Los writes requieren JWT; eliminar exige propiedad en el filtro de MongoDB. Las 
 
 Los likes utilizan `PUT/DELETE /api/posts/:id/like` con `$addToSet`/`$pull`, idempotencia y el estado devuelto por la mutación, sin publicar el array de usuarios. [Comments API](docs/comments-api.md) describe POST/GET `/api/posts/:id/comments` y DELETE `/api/posts/:id/comments/:commentId`, límite de 500 caracteres, permisos exclusivos del autor, paginación ascendente y contadores transaccionales. Borrar un post limpia también sus comentarios en la misma transacción. No hay respuestas anidadas, edición, adjuntos ni likes de comentarios.
 
-`npm test` incluye la regresión de posts y las pruebas de interacciones con replica sets locales únicos `coffee_zone_posts_test_<uuid>` / `coffee_zone_interactions_test_<uuid>`, además de un standalone aislado que verifica rechazo sin fallback. Se probaron rollback, reintentos y contención reales mediante fallos de servidor en el mongod temporal; no se utiliza Atlas ni su base `test`. Resultado actual: 635 pruebas principales y 8 de integración de autenticación aprobadas. Los documentos enlazados distinguen mocks, MongoDB real y las limitaciones del replica set de un nodo.
+`npm test` incluye la regresión de posts y las pruebas de interacciones con replica sets locales únicos `coffee_zone_posts_test_<uuid>` / `coffee_zone_interactions_test_<uuid>`, además de un standalone aislado que verifica rechazo sin fallback. Se probaron rollback, reintentos y contención reales mediante fallos de servidor en el mongod temporal; los fixtures no utilizan Atlas ni su base `test`. Resultado actual: 636 pruebas principales y 8 de integración de autenticación aprobadas. Los documentos enlazados distinguen mocks, MongoDB real y las limitaciones del replica set de un nodo.
+
+## Auditoría final e integración con frontend
+
+La [matriz de publicaciones, likes y comentarios](docs/posts-api-test-matrix.md) contiene los **16 endpoints de aplicación más health**, modelos/índices, resultados y estado de las nueve tarjetas. Se agregó un solo flujo HTTP a la suite real existente: registro/login A/B, perfiles y contraseña, posts, likes, comentarios, permisos, cascada, rollback y carrera creación/borrado. No se alteraron los contratos ni se reemplazaron pruebas reales por mocks.
+
+La [guía para Juliana](docs/frontend-integration.md) revisa los exports reales de apiClient/authApi/usersApi, configuración de VITE_API_URL y proveedor JWT, ejemplos futuros de postsApi/commentsApi, errores/cancelación y diferencias de DTO. Conserva codeSnippet como string, language separado, likedByMe/likesCount/commentsCount y avatar. No se crearon archivos ni se conectaron pantallas dentro de frontend.
+
+El arranque real con la configuración local y GET `/api/health` devolvieron éxito. Se verificaron preflights PUT/DELETE para http://localhost:5173 y http://127.0.0.1:5173, sin registros de prueba en Atlas. `npm ls` y el lockfile son consistentes. La auditoría actual de producción reporta cero vulnerabilidades; permanecen dos moderadas de desarrollo (Nodemon/minimatch), ya documentadas, sin aplicar audit fix --force. El backend cumple los criterios definidos del MVP; la integración de pantallas y su verificación en navegador continúan pendientes, y no se afirma failover multinodo.
 
 ## Diagnóstico seguro del arranque
 

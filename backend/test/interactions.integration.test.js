@@ -106,6 +106,123 @@ test('likes and comments against an isolated real MongoDB replica set', { timeou
       return { promise, close };
     }
 
+    await context.test('complete HTTP flow covers all 16 application endpoints and health with registered users', async flowContext => {
+      const password = 'AuditPassword123!';
+      const replacement = 'UpdatedAuditPassword456!';
+      const accounts = [
+        { name: 'Audit A', username: 'audit_a', email: 'audit-a@example.test', password },
+        { name: 'Audit B', username: 'audit_b', email: 'audit-b@example.test', password },
+      ];
+      const health = await request('GET', '/api/health');
+      assert.equal(health.response.status, 200);
+      assert.equal(health.body.data.status, 'ok');
+      const sessions = [];
+      for (const account of accounts) {
+        const registration = await request('POST', '/api/auth/register', account);
+        assert.equal(registration.response.status, 201);
+        assert.equal(registration.body.data.user.passwordHash, undefined);
+        const login = await request('POST', '/api/auth/login', { email: account.email, password });
+        assert.equal(login.response.status, 200);
+        assert.equal(login.body.data.user.id, registration.body.data.user.id);
+        assert.equal(typeof login.body.data.token, 'string');
+        sessions.push({ id: login.body.data.user.id, authorization: 'Bearer ' + login.body.data.token });
+      }
+      const [a, b] = sessions;
+      const bBefore = await User.findById(b.id).select('+passwordHash').lean();
+      const own = await request('GET', '/api/users/me', undefined, a.authorization);
+      assert.equal(own.response.status, 200);
+      assert.equal(own.body.data.user.email, accounts[0].email);
+      const edited = await request('PATCH', '/api/users/me', {
+        name: 'Audit Owner', username: 'audit_owner', bio: 'Integrated profile', avatar: 'https://example.test/a.png',
+      }, a.authorization);
+      assert.equal(edited.response.status, 200);
+      assert.equal(edited.body.data.user.username, 'audit_owner');
+      const publicProfile = await request('GET', '/api/users/audit_owner');
+      assert.equal(publicProfile.response.status, 200);
+      assert.equal(publicProfile.body.data.user.email, undefined);
+      assert.equal(publicProfile.body.data.user.avatar, 'https://example.test/a.png');
+      const changed = await request('PATCH', '/api/users/me/password', {
+        currentPassword: password, newPassword: replacement,
+      }, a.authorization);
+      assert.equal(changed.response.status, 200);
+      const previousLogin = await request('POST', '/api/auth/login', { email: accounts[0].email, password });
+      assert.equal(previousLogin.response.status, 401);
+      assert.equal(previousLogin.body.error.code, 'INVALID_CREDENTIALS');
+      assert.equal((await request('POST', '/api/auth/login', { email: accounts[0].email, password: replacement })).response.status, 200);
+      assert.equal((await request('GET', '/api/users/me', undefined, a.authorization)).response.status, 200, 'Existing JWT stays valid');
+
+      const snippet = '  console.log("audit");\n';
+      const created = await request('POST', '/api/posts', { content: 'Audit post', codeSnippet: snippet, language: 'JavaScript' }, a.authorization);
+      assert.equal(created.response.status, 201);
+      const id = created.body.data.post.id;
+      const path = '/api/posts/' + id;
+      for (const route of ['/api/posts', path, '/api/users/audit_owner/posts']) {
+        const result = await request('GET', route, undefined, b.authorization);
+        assert.equal(result.response.status, 200);
+        const value = result.body.data.post || result.body.data.posts.find(item => item.id === id);
+        assert.equal(value.author.id, a.id);
+        assert.equal(value.author.avatar, 'https://example.test/a.png');
+        assert.equal(value.author.email, undefined);
+        assert.equal(value.codeSnippet, snippet);
+        assert.equal(value.language, 'javascript');
+        assert.equal(value.likedByMe, false);
+        assert.equal(value.commentsCount, 0);
+      }
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const liked = await request('PUT', path + '/like', undefined, b.authorization);
+        assert.equal(liked.response.status, 200);
+        assert.deepEqual(liked.body.data, { postId: id, likedByMe: true, likesCount: 1 });
+      }
+      assert.deepEqual((await Post.findById(id)).likes.map(String), [b.id]);
+      const unliked = await request('DELETE', path + '/like', undefined, b.authorization);
+      assert.equal(unliked.response.status, 200);
+      assert.deepEqual(unliked.body.data, { postId: id, likedByMe: false, likesCount: 0 });
+      const comment = await request('POST', path + '/comments', { content: 'Comment from B' }, b.authorization);
+      assert.equal(comment.response.status, 201);
+      assert.equal(comment.body.data.comment.author.id, b.id);
+      const commentPath = path + '/comments/' + comment.body.data.comment.id;
+      const listing = await request('GET', path + '/comments');
+      assert.equal(listing.response.status, 200);
+      assert.equal(listing.body.data.comments[0].id, comment.body.data.comment.id);
+      assert.deepEqual(listing.body.data.pagination, { page: 1, limit: 20, hasMore: false });
+      assert.equal((await request('GET', path)).body.data.post.commentsCount, 1);
+      await rejected('DELETE', path, undefined, b.authorization, 403, 'POST_FORBIDDEN');
+      await rejected('DELETE', commentPath, undefined, a.authorization, 403, 'COMMENT_FORBIDDEN');
+      const deletedComment = await request('DELETE', commentPath, undefined, b.authorization);
+      assert.equal(deletedComment.response.status, 204);
+      assert.equal(deletedComment.text, '');
+      await consistent(id);
+      assert.equal((await request('GET', path)).body.data.post.commentsCount, 0);
+      assert.equal((await request('POST', path + '/comments', { content: 'Cascade target' }, b.authorization)).response.status, 201);
+      const deletedPost = await request('DELETE', path, undefined, a.authorization);
+      assert.equal(deletedPost.response.status, 204);
+      assert.equal(deletedPost.text, '');
+      assert.equal(await Post.findById(id), null);
+      assert.equal(await Comment.countDocuments({ post: id }), 0);
+      assert.equal((await request('GET', path)).response.status, 404);
+
+      const target = await request('POST', '/api/posts', { content: 'Rollback and race target' }, a.authorization);
+      assert.equal(target.response.status, 201);
+      const raceId = target.body.data.post.id;
+      const racePath = '/api/posts/' + raceId;
+      const beforeFailure = await snapshot();
+      flowContext.mock.method(console, 'error', () => {});
+      await failpoint({ failCommands: ['insert'], errorCode: 121 }, async () => {
+        const failed = await request('POST', racePath + '/comments', { content: 'Must roll back' }, b.authorization);
+        assert.equal(failed.response.status, 500);
+        assert.equal(failed.body.error.code, 'INTERNAL_SERVER_ERROR');
+      });
+      assert.deepEqual(await snapshot(), beforeFailure);
+      const racing = await Promise.all([
+        request('POST', racePath + '/comments', { content: 'Racing comment from B' }, b.authorization),
+        request('DELETE', racePath, undefined, a.authorization),
+      ]);
+      assert.ok([201, 404].includes(racing[0].response.status));
+      assert.equal(racing[1].response.status, 204);
+      await consistent(raceId);
+      assert.deepEqual(await User.findById(b.id).select('+passwordHash').lean(), bBefore);
+    });
+
     await context.test('like and unlike are idempotent, affect only the caller and do not change post timestamps', async () => {
       const original = await Post.findById(post.id).lean();
       const liked = await request('PUT', postPath() + '/like', undefined, authorization());

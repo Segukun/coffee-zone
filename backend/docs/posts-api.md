@@ -230,7 +230,7 @@ No se agregaron límites específicos para posts. Los límites existentes de reg
 
 ## Integración futura del frontend
 
-El cliente HTTP de develop devuelve el JSON completo: leer `result.data.post` o `result.data.posts` y `result.data.pagination`; DELETE exitoso devuelve null en ese cliente. Para likedByMe personalizado, los GET deberán solicitar auth=true cuando exista sesión; para invitados se omite Authorization.
+El cliente HTTP de develop devuelve el JSON completo: leer `result.data.post` o `result.data.posts` y `result.data.pagination`. DELETE de post/comentario devuelve null (204); DELETE de like devuelve JSON de estado (200). Para likedByMe personalizado, los GET deberán solicitar auth=true cuando exista sesión; para invitados se omite Authorization. Los wrappers listos para copiar y las adaptaciones de los mocks están en la [guía de frontend](frontend-integration.md).
 
 Los componentes actuales usan una forma local distinta. La futura capa de servicios/adaptación deberá:
 
@@ -270,6 +270,8 @@ npm test -- test/postValidation.test.js test/postModel.test.js test/postService.
 La integración de posts inicia siempre un MongoMemoryReplSet local en 127.0.0.1, utiliza una base única `coffee_zone_posts_test_<uuid>` e ignora ambas variables MongoDB de aplicación/testing. El replica set permite verificar la eliminación transaccional. Solo limpia documentos de esa base después de comprobar su nombre y cierra HTTP, Mongoose y el proceso temporal en finally. No carga `.env`, no usa la base existente `test`, no necesita datos reales ni borra bases/colecciones de Atlas.
 
 Resultado original de Posts API, verificado el 27/11/2026: **175 pruebas nuevas reportadas por node:test** (incluye el contenedor HTTP); **480/480** en la suite principal, frente a 305 iniciales, y **8/8** en la integración existente. La ampliación de likes/comentarios mantiene esta regresión y llega a **635/635 + 8/8**, con 155 tests adicionales; las evidencias transaccionales están en [Comments API](comments-api.md). Sin fallos, cancelaciones ni omisiones. Las comprobaciones de Atlas fueron exclusivamente de lectura; no se realizaron POST/DELETE contra datos reales.
+
+La auditoría final añade un único flujo HTTP continuo a la suite de interacciones existente: registra/loguea dos usuarios y atraviesa los 16 endpoints más health, con cascada, rollback y concurrencia en replica set aislado. Resultado actual: **636/636 principales + 8/8 integración auth**, sin fallos ni skips. La [matriz de posts/comentarios y auditoría](posts-api-test-matrix.md) relaciona cada requisito con las pruebas existentes, distingue infraestructura y resume los nueve criterios de entrega. El arranque real y health también se verificaron sin crear registros de prueba en Atlas.
 
 | Tarjeta | Estado |
 | --- | --- |

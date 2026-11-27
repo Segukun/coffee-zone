@@ -173,6 +173,8 @@ Las pruebas transaccionales usan MongoMemoryReplSet de un nodo, WiredTiger y una
 
 Verificación del 27/11/2026: **155 tests nuevos reportados por node:test**, incluidos 104 del contenedor/suite HTTP con replica set y un caso standalone real. **635/635** tests principales y **8/8** de integración de autenticación, sin fallos, cancelaciones ni omisiones. La base inicial verificada era 480+8.
 
+Auditoría final posterior: se conserva esa cobertura y se agrega **un** flujo HTTP completo con A/B registrados y JWT obtenidos por login, sin añadir otro replica set. La suite de interacciones pasa a **105/105** y la principal a **636/636**, más **8/8** de integración auth. Véanse la [matriz de pruebas](posts-api-test-matrix.md) y la [guía de integración](frontend-integration.md). Las cifras anteriores son el registro histórico de implementación, no pruebas nuevas duplicadas en esta auditoría.
+
 El replica set de un nodo demuestra transacciones, rollback, conflictos y reintentos con errores inyectados por el servidor. No representa una prueba de failover entre varios nodos, carga de producción ni flujos completos en el navegador. La inspección de Atlas verificó capacidad y estado inicial; las mutaciones de prueba se ejecutaron únicamente en entornos aislados.
 
 ## Integración futura
