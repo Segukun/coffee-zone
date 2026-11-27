@@ -2,7 +2,7 @@
 
 Coffee Zone es una red social para desarrolladores y estudiantes de programación, con inspiración visual en X/Twitter y LinkedIn.
 
-Esta rama (`backend`) incluye registro, login con JWT, consulta y edición de perfiles, middleware de autenticación, health check, conexión a MongoDB, modelo `User`, validaciones reutilizables y manejo global de errores.
+Esta rama (`backend`) incluye registro, login con JWT, consulta y edición de perfiles, creación/feed/consulta/eliminación de publicaciones, likes atómicos, comentarios con contadores y limpieza transaccionales, middleware de autenticación, health check, conexión a MongoDB, modelos `User`, `Post` y `Comment`, validaciones reutilizables y manejo global de errores.
 
 ## Stack y entorno común
 
@@ -85,16 +85,19 @@ Endpoints públicos disponibles
 
 Los endpoints `/api/users/me` utilizan el middleware de autenticación existente. La consulta por username es pública.
 
-Las siguientes rutas corresponden a próximas tarjetas
+Rutas de publicaciones e interacciones disponibles; permisos y contratos en [Posts API](docs/posts-api.md) y [Comments API](docs/comments-api.md):
 
 ```text
 GET    /api/posts
 POST   /api/posts
 GET    /api/posts/:id
 DELETE /api/posts/:id
-POST   /api/posts/:id/like
+GET    /api/users/:username/posts
+PUT    /api/posts/:id/like
+DELETE /api/posts/:id/like
 GET    /api/posts/:id/comments
 POST   /api/posts/:id/comments
+DELETE /api/posts/:id/comments/:commentId
 ```
 
 Respuesta exitosa:
@@ -119,11 +122,11 @@ Respuesta de error:
 }
 ```
 
-`code` es consistente y `details` es opcional; cada detalle contiene únicamente `field` y `message`. Los mensajes públicos se escriben en inglés. No se envían credenciales ni detalles internos. Antes de implementar una operación, acordar con frontend los campos de entrada, `data`, códigos de estado y errores. Los endpoints de negocio anteriores todavía no están disponibles.
+`code` es consistente y `details` es opcional; cada detalle contiene únicamente `field` y `message`. Los mensajes públicos se escriben en inglés. No se envían credenciales ni detalles internos. Las eliminaciones de posts y comentarios devuelven 204 sin body; like/unlike devuelven 200 con su estado dentro de data. Antes de conectar una operación, respetar el contrato documentado de campos, permisos y errores.
 
 ## Variables de entorno
 
-Copiar `.env.example` a `.env` dentro de `backend/`. Completar `MONGODB_URI` y `JWT_SECRET`. Mantener la URI legacy funcional del entorno local.
+Si `.env` no existe, copiar `.env.example` a `.env` dentro de `backend/` y completar `MONGODB_URI` y `JWT_SECRET`. No sobrescribir el archivo existente. Mantener la URI legacy funcional del entorno local y la selección explícita de coffeezone.
 
 ```dotenv
 PORT=3000
@@ -142,7 +145,7 @@ TRUST_PROXY=false
 | Variable | Uso |
 | --- | --- |
 | `PORT` | Puerto HTTP entero entre 1 y 65535. Por defecto `3000` cuando no está definido. Un valor vacío es inválido. |
-| `MONGODB_URI` | URI de conexión a MongoDB. |
+| `MONGODB_URI` | URI legacy de conexión a MongoDB, sin modificar. `config/database.js` selecciona explícitamente la base `coffeezone` mediante la opción `dbName`; no utiliza la base `test` aunque sea el default de la URI. |
 | `JWT_SECRET` | Secreto privado aleatorio de al menos 32 bytes. Se rechazan valores triviales repetidos y placeholders conocidos. Se valida antes del arranque y al firmar/verificar. |
 | `JWT_EXPIRES_IN` | Expiración positiva con unidad `s`, `m`, `h` o `d`, por ejemplo `30m`, `24h` o `1d`. Por defecto `1d`. |
 | `BCRYPT_ROUNDS` | Costo entero de 10 a 14. Por defecto 12. |
@@ -172,7 +175,7 @@ El script de desarrollo usa nodemon para reiniciar ante cambios. Para iniciar si
 npm start
 ```
 
-Ambos comandos muestran `Coffee Zone API running on port 3000` con la configuración local después de conectar a MongoDB y esperar la inicialización de los índices únicos del modelo `User`. Se necesita una `MONGODB_URI` válida y acceso a esa base de datos. Detener el proceso con `Ctrl+C` antes de ejecutar el otro comando en el mismo puerto.
+Ambos comandos muestran `Coffee Zone API running on port 3000` con la configuración local después de conectar a `coffeezone`, verificar soporte de transacciones y esperar la inicialización de índices de `User`, `Post` y `Comment`. Se necesita una `MONGODB_URI` válida, replica set o mongos con sesiones y permisos sobre esa base e índices. Se preservan `users`, `posts`, `comments` y los índices compatibles; no se ejecutan migraciones ni se borran colecciones. Los usuarios de otra base no se trasladan automáticamente. Detener el proceso con `Ctrl+C` antes de ejecutar el otro comando en el mismo puerto.
 
 Probar `GET http://localhost:3000/api/health` en el navegador o con `curl.exe http://localhost:3000/api/health` en PowerShell. Responde con HTTP `200` y:
 
@@ -193,7 +196,7 @@ Probar `GET http://localhost:3000/api/health` en el navegador o con `curl.exe ht
 
 `CORS_ORIGINS` es una lista separada por comas de orígenes HTTP/HTTPS completos, por ejemplo `http://localhost:5173,https://coffee.example`. Cada origen debe tener únicamente esquema, host y puerto opcional. Rutas, query strings, credenciales, comodines y entradas vacías se rechazan. Los orígenes se normalizan mediante URL.
 
-En desarrollo, si la variable no está definida, se permiten `http://localhost:5173` y `http://127.0.0.1:5173`. En `NODE_ENV=production` la lista explícita es obligatoria. Los orígenes ajenos reciben 403 JSON con `CORS_ORIGIN_DENIED`. Las solicitudes sin Origin se procesan normalmente. Los preflights permitidos reciben 204 y admiten `Authorization` y `Content-Type`. Se permiten GET, POST, PATCH y OPTIONS y se exponen los headers de límites y reintento. La API utiliza Bearer JWT y mantiene las credenciales CORS desactivadas.
+En desarrollo, si la variable no está definida, se permiten `http://localhost:5173` y `http://127.0.0.1:5173`. En `NODE_ENV=production` la lista explícita es obligatoria. Los orígenes ajenos reciben 403 JSON con `CORS_ORIGIN_DENIED`. Las solicitudes sin Origin se procesan normalmente. Los preflights permitidos reciben 204 y admiten `Authorization` y `Content-Type`. Se permiten GET, POST, PUT, PATCH, DELETE y OPTIONS y se exponen los headers de límites y reintento. La API utiliza Bearer JWT y mantiene las credenciales CORS desactivadas.
 
 CORS controla qué respuestas puede leer JavaScript desde el navegador. Los clientes sin navegador pueden hacer solicitudes y deben pasar los mismos controles de autenticación y autorización.
 
@@ -411,13 +414,31 @@ Los JWT ya emitidos siguen siendo válidos hasta su vencimiento. Cambiar la cont
 
 `test/passwordChange.test.js` ejecuta los casos de autenticación, validación, privacidad, Login posterior, timestamps y actualizaciones concurrentes contra MongoDB temporal local. Forma parte de `npm test` y utiliza únicamente usuarios ficticios de ese proceso temporal.
 
+## Publicaciones
+
+El [contrato de publicaciones](docs/posts-api.md) documenta modelo, índices, selección de `coffeezone`, límites y adaptación futura del frontend. Implementa `POST /api/posts`, `GET /api/posts`, `GET /api/posts/:id`, `DELETE /api/posts/:id` y `GET /api/users/:username/posts`.
+
+Los writes requieren JWT; eliminar exige propiedad en el filtro de MongoDB. Las lecturas admiten invitados, pero rechazan todo Authorization inválido suministrado. El feed usa page/limit acotados, orden createdAt/_id descendente y una consulta de autores por lote. Se conserva codeSnippet como string y language separado. No hay adjuntos ni edición remota de posts.
+
+Los likes utilizan `PUT/DELETE /api/posts/:id/like` con `$addToSet`/`$pull`, idempotencia y el estado devuelto por la mutación, sin publicar el array de usuarios. [Comments API](docs/comments-api.md) describe POST/GET `/api/posts/:id/comments` y DELETE `/api/posts/:id/comments/:commentId`, límite de 500 caracteres, permisos exclusivos del autor, paginación ascendente y contadores transaccionales. Borrar un post limpia también sus comentarios en la misma transacción. No hay respuestas anidadas, edición, adjuntos ni likes de comentarios.
+
+`npm test` incluye la regresión de posts y las pruebas de interacciones con replica sets locales únicos `coffee_zone_posts_test_<uuid>` / `coffee_zone_interactions_test_<uuid>`, además de un standalone aislado que verifica rechazo sin fallback. Se probaron rollback, reintentos y contención reales mediante fallos de servidor en el mongod temporal; los fixtures no utilizan Atlas ni su base `test`. Resultado actual: 636 pruebas principales y 8 de integración de autenticación aprobadas. Los documentos enlazados distinguen mocks, MongoDB real y las limitaciones del replica set de un nodo.
+
+## Auditoría final e integración con frontend
+
+La [matriz de publicaciones, likes y comentarios](docs/posts-api-test-matrix.md) contiene los **16 endpoints de aplicación más health**, modelos/índices, resultados y estado de las nueve tarjetas. Se agregó un solo flujo HTTP a la suite real existente: registro/login A/B, perfiles y contraseña, posts, likes, comentarios, permisos, cascada, rollback y carrera creación/borrado. No se alteraron los contratos ni se reemplazaron pruebas reales por mocks.
+
+La [guía para Juliana](docs/frontend-integration.md) revisa los exports reales de apiClient/authApi/usersApi, configuración de VITE_API_URL y proveedor JWT, ejemplos futuros de postsApi/commentsApi, errores/cancelación y diferencias de DTO. Conserva codeSnippet como string, language separado, likedByMe/likesCount/commentsCount y avatar. No se crearon archivos ni se conectaron pantallas dentro de frontend.
+
+El arranque real con la configuración local y GET `/api/health` devolvieron éxito. Se verificaron preflights PUT/DELETE para http://localhost:5173 y http://127.0.0.1:5173, sin registros de prueba en Atlas. `npm ls` y el lockfile son consistentes. La auditoría actual de producción reporta cero vulnerabilidades; permanecen dos moderadas de desarrollo (Nodemon/minimatch), ya documentadas, sin aplicar audit fix --force. El backend cumple los criterios definidos del MVP; la integración de pantallas y su verificación en navegador continúan pendientes, y no se afirma failover multinodo.
+
 ## Diagnóstico seguro del arranque
 
 Si falla el inicio, `utils/startupDiagnostics.js` registra la etapa (`database` o `http`), tipo, código, categoría y una orientación estática en inglés. También extrae códigos seguros de errores anidados de selección de servidores. Nunca registra el mensaje original, stack, hostname, URI, credenciales ni la topología completa. Los nombres y códigos de texto se filtran mediante listas permitidas; los desconocidos se muestran como `UnknownError` / `UNKNOWN`.
 
 Por ejemplo, `DNS_ERROR` + `ECONNREFUSED` + `querySrv` indica un rechazo de la consulta DNS antes de conectar y autenticar. Revisar el resolvedor de la interfaz de red activa, el DNS proporcionado por VPN/router y las reglas que afectan consultas SRV/TXT. Una prueba con otro resolvedor permite distinguir ese problema de credenciales o configuración de Atlas. La aplicación no cambia los DNS del equipo ni incorpora un resolvedor público automáticamente.
 
-Otras categorías distinguen configuración ausente o URI inválida, autenticación, permisos, TLS, red, selección de servidores y puerto ocupado. Son orientaciones de diagnóstico; por ejemplo, un timeout no demuestra por sí solo que la IP esté fuera de la lista de Atlas. La conexión a MongoDB sigue siendo obligatoria antes de abrir el puerto HTTP y se mantiene la validación TLS.
+Otras categorías distinguen configuración ausente o URI inválida, autenticación, permisos, TLS, red, selección de servidores y puerto ocupado. `TRANSACTION_SUPPORT_ERROR` / `MONGODB_TRANSACTIONS_UNSUPPORTED` indica que debe usarse un replica set o mongos con sesiones; no se cambia retryWrites ni se continúa sin transacciones. Son orientaciones de diagnóstico; por ejemplo, un timeout no demuestra por sí solo que la IP esté fuera de la lista de Atlas. La conexión a MongoDB sigue siendo obligatoria antes de abrir el puerto HTTP y se mantiene la validación TLS.
 
 ## Validaciones y manejo de errores
 

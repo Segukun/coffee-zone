@@ -1,246 +1,196 @@
-# Users API
+# API de autenticación y usuarios
 
-Verified routes from `src/routes/authRoutes.js` and `src/routes/userRoutes.js`. Examples use fictitious accounts. The base URL for local development is `http://localhost:3000`; change it to match `PORT`.
+Contrato contrastado con routes, controllers, services, validadores y serializadores del backend. Los ejemplos utilizan cuentas ficticias y mensajes públicos en inglés. Base local: `http://localhost:3000/api`.
 
-| Method | Path | Authentication | Success |
+| Método | Ruta | Autenticación | Éxito |
 | --- | --- | --- | --- |
-| POST | `/api/auth/register` | Public | 201, account |
-| POST | `/api/auth/login` | Public | 200, token and account |
-| GET | `/api/users/me` | Bearer JWT | 200, own profile |
-| GET | `/api/users/:username` | Public | 200, public profile |
-| PATCH | `/api/users/me` | Bearer JWT | 200, updated own profile |
-| PATCH | `/api/users/me/password` | Bearer JWT | 200, confirmation |
+| POST | `/auth/register` | Pública | 201, `data.user` |
+| POST | `/auth/login` | Pública | 200, `data.token` y `data.user` |
+| GET | `/users/me` | Bearer JWT | 200, perfil propio en `data.user` |
+| GET | `/users/:username` | Pública | 200, perfil público en `data.user` |
+| PATCH | `/users/me` | Bearer JWT | 200, perfil propio actualizado |
+| PATCH | `/users/me/password` | Bearer JWT | 200, confirmación en `data.message` |
 
-## Shared HTTP contract
+`GET /users/:username/posts` pertenece a [Posts API](posts-api.md). El inventario completo de 16 endpoints más health está en la [matriz y auditoría final](posts-api-test-matrix.md).
 
-Send `Content-Type: application/json` for request bodies. `Accept: application/json` is optional. GET requests need no body or Content-Type. Protected routes require:
+## Convenciones HTTP y privacidad
+
+Para bodies usar `Content-Type: application/json`; `Accept: application/json` es opcional y el cliente HTTP existente lo agrega. GET no necesita body ni Content-Type. En los tres endpoints protegidos:
 
 ```http
-Authorization: Bearer <token returned by login>
+Authorization: Bearer <token devuelto por login>
 ```
 
-No endpoint defines query parameters. Queries do not select the account or change authorization. Own-account operations always use the validated JWT subject. There are no profile or password write routes addressed by another user's ID or username. The public username route intentionally allows anyone to read the public projection.
+Estos seis endpoints no definen query parameters. IDs o usernames enviados en query no cambian la cuenta autenticada. No hay rutas de edición de perfil/contraseña por un ID ajeno. El servicio usa exclusivamente el subject validado del JWT para operaciones propias.
 
-Success uses `{ "data": ... }`. Failure uses the following envelope; `details` is optional and contains only public field names and developer-authored messages:
+Éxitos usan `{ "data": ... }`; errores usan `{ "error": { "code", "message", "details"? } }`. `details` es opcional y contiene solo field/message públicos. Los writes rechazados no guardan la parte válida de un body inválido. El cliente HTTP devuelve el JSON completo, sin extraer data automáticamente.
 
-```json
-{
-  "error": {
-    "code": "VALIDATION_ERROR",
-    "message": "Invalid request data.",
-    "details": [{ "field": "email", "message": "Enter a valid email address of up to 254 characters." }]
-  }
-}
-```
+| Proyección | Campos exactos |
+| --- | --- |
+| Cuenta en registro/login | id, name, username, email, bio, avatar |
+| Perfil propio | Los anteriores más createdAt y updatedAt |
+| Perfil público | id, name, username, bio, avatar, createdAt |
 
-Use the HTTP status and `error.code` for client behavior. Do not assume every validation error includes `details`, or that every duplicate error has the same message. Rejected writes do not apply the valid portion of an invalid body.
+Las fechas se serializan como strings ISO; documentos antiguos sin timestamps pueden omitir esas propiedades. Nunca se envían contraseñas, passwordHash, `_id`, `__v`, secretos JWT, URI, stacks o errores crudos de MongoDB. `id` es la representación pública del identificador. El email se devuelve solo al registrar/autenticar la cuenta y en su perfil propio. Solo login devuelve un JWT.
 
-### Errors shared across endpoints
-
-| HTTP | Code | Cause / example message |
-| --- | --- | --- |
-| 400 | `INVALID_JSON` | Malformed body: `Request body must contain valid JSON.` |
-| 400 | `VALIDATION_ERROR` | Endpoint field rules fail; see individual sections. |
-| 400 | `INVALID_VALUE` | Mongoose cast failure: `Invalid request data.` |
-| 401 | `UNAUTHORIZED` | On protected routes: missing/malformed Bearer header, invalid/signature mismatch/expired JWT, invalid subject or expiration, unsupported algorithm, or deleted user. `Authentication required.` |
-| 403 | `CORS_ORIGIN_DENIED` | An Origin outside the allowlist: `Origin is not allowed.` |
-| 404 | `NOT_FOUND` | Unsupported method/path: `Endpoint not found.` |
-| 409 | `DUPLICATE_KEY` | Uniqueness conflict. A real MongoDB index race returns `A record with these details already exists.` and may include a public `email`/`username` field detail. |
-| 413 | `HTTP_ERROR` | Body exceeds the configured JSON limit: `Payload Too Large`. |
-| 415 | `UNSUPPORTED_MEDIA_TYPE` | Nonempty POST/PATCH body without JSON Content-Type: `Content-Type must be application/json.` |
-| 429 | `RATE_LIMIT_EXCEEDED` | Register/login limit: `Too many requests. Please try again later.` |
-| 500 | `INTERNAL_SERVER_ERROR` | Unexpected failure: `An unexpected server error occurred.` |
-
-CORS, rate limiting, media type and JSON parsing run before the route controller. For example, malformed JSON can return 400 before JWT authentication, and an exhausted login counter returns 429 before credential validation. Authentication errors, with otherwise valid HTTP input, have this shape:
-
-```json
-{"error":{"code":"UNAUTHORIZED","message":"Authentication required."}}
-```
-
-Responses never contain passwords, `passwordHash`, MongoDB `_id`/`__v`, credentials, database URIs, signing secrets, stack traces or raw database errors. `id` is the intentionally exposed string representation of the account identifier. Only login returns a JWT. Login and successful own-profile/password responses include `Cache-Control: no-store`.
+Login y respuestas exitosas de perfil propio/contraseña llevan `Cache-Control: no-store`.
 
 ## POST /api/auth/register
 
-Create an account in the `users` collection. Public; no JWT required. Required header: `Content-Type: application/json`. No path or query parameters.
+Crear una cuenta. Pública; header Content-Type JSON. Sin parámetros de ruta/query.
 
 ```json
-{
-  "name": "Alex Morgan",
-  "username": "alexcodes",
-  "email": "alex@example.com",
-  "password": "ExamplePassword123!"
-}
+{"name":"Alex Morgan","username":"alexcodes","email":"alex@example.com","password":"ExamplePassword123!"}
 ```
 
-| Field | Required | Rules and normalization |
+| Campo | Obligatorio | Regla y normalización |
 | --- | --- | --- |
-| `name` | Yes | String; trim outer whitespace; 2–80 JavaScript string code units after trimming. |
-| `username` | Yes | String; trim and lowercase; 3–30 ASCII letters, digits or underscores (`^[a-z0-9_]+$`); unique. `me` fails the minimum length. |
-| `email` | Yes | String; trim and lowercase; basic non-whitespace `local@domain.suffix` format; maximum 254 JavaScript string code units; unique. This does not verify ownership or deliverability. |
-| `password` | Yes | Nonblank string; at least 8 Unicode code points, at most 72 UTF-8 bytes. Preserve spaces and case exactly. No additional composition rule. |
+| name | Sí | String no vacío; trim exterior; 2–80 unidades UTF-16 después del trim. |
+| username | Sí | String; trim/minúsculas; 3–30 letras ASCII, números o `_`; único. `me` no cumple el mínimo. |
+| email | Sí | String; trim/minúsculas; formato básico sin espacios `local@domain.suffix`, hasta 254 unidades UTF-16; único. No verifica propiedad ni entregabilidad. |
+| password | Sí | String no vacío ni compuesto solo por espacios; al menos 8 puntos de código Unicode y máximo 72 bytes UTF-8. Conserva espacios y mayúsculas exactamente. |
 
-Extra fields are ignored, including attempted IDs or roles. `bio` and `avatar` initially default to empty strings. Email/username duplicate prechecks are case-insensitive, including existing mixed-case documents; MongoDB unique indexes also enforce concurrent normalized writes. Only a bcrypt hash is stored. A rejected registration creates no account.
+Los campos adicionales se ignoran; no pueden asignar IDs, roles ni passwordHash. Bio/avatar comienzan como `""`. El servicio guarda únicamente un hash bcrypt; los índices únicos resuelven carreras. La búsqueda previa usa collation sin distinguir mayúsculas para usuarios antiguos, además de normalizar los registros nuevos.
 
-201 response (no token or timestamps):
+201, sin JWT ni timestamps:
 
 ```json
 {
   "data": {
     "user": {
-      "id": "507f1f77bcf86cd799439011",
-      "name": "Alex Morgan",
-      "username": "alexcodes",
-      "email": "alex@example.com",
-      "bio": "",
-      "avatar": ""
+      "id":"507f1f77bcf86cd799439011",
+      "name":"Alex Morgan",
+      "username":"alexcodes",
+      "email":"alex@example.com",
+      "bio":"",
+      "avatar":""
     }
   }
 }
 ```
 
-Errors: 400 `VALIDATION_ERROR` for missing, blank, nonstring or invalid fields; 409 `DUPLICATE_KEY` for an occupied email or username; shared 400/403/413/415/429/500 errors above. Example precheck conflict:
+Errores: 400 VALIDATION_ERROR por campos faltantes, vacíos, tipo/formato/límites; 409 DUPLICATE_KEY por email/username ocupado. También aplican errores globales de parser, CORS, tamaño, media type, rate limiting y servidor.
 
 ```json
 {"error":{"code":"DUPLICATE_KEY","message":"Email or username is already in use."}}
 ```
 
-This response includes the registering account's email; it is not the public-profile projection. Passwords, hashes and internal fields are always excluded.
+Una carrera contra un índice único puede devolver el mismo code con `A record with these details already exists.` y un detalle público del campo, sin su valor. No depender de un único mensaje de duplicado.
 
 ## POST /api/auth/login
 
-Authenticate and obtain a JWT. Public; header `Content-Type: application/json`. No path or query parameters.
+Autenticar y obtener un JWT. Pública; Content-Type JSON; sin parámetros de ruta/query.
 
 ```json
 {"email":"alex@example.com","password":"ExamplePassword123!"}
 ```
 
-Both fields are required, nonblank strings. Email has the same basic format and maximum length as registration, and is trimmed/lowercased. Password is preserved exactly and limited to 72 UTF-8 bytes. Login accepts existing passwords shorter than 8 characters for compatibility; it does not impose the registration minimum on old accounts. Extra fields are ignored.
+Ambos campos son strings obligatorios no vacíos. Email tiene la misma normalización, formato y máximo del registro. Password conserva sus caracteres y tiene máximo de 72 bytes; admite contraseñas antiguas menores de 8 caracteres, sin imponerles el mínimo actual de registro. Se ignoran campos adicionales.
 
-200 response; the user fields are exactly the same as registration:
+200: `{ "data": { "token": "<JWT real devuelto por el servidor>", "user": <cuenta> } }`. La cuenta contiene exactamente los seis campos mostrados en registro. El token HS256 contiene solo sub (ID), iat y exp, con duración `JWT_EXPIRES_IN`, default `1d`. No contiene email ni perfil. Para utilizarlo, enviar el valor real mediante Bearer, nunca el placeholder del ejemplo.
 
 ```json
 {
   "data": {
-    "token": "<JWT returned by the server>",
+    "token":"<JWT real devuelto por login>",
     "user": {
-      "id": "507f1f77bcf86cd799439011",
-      "name": "Alex Morgan",
-      "username": "alexcodes",
-      "email": "alex@example.com",
-      "bio": "",
-      "avatar": ""
+      "id":"507f1f77bcf86cd799439011",
+      "name":"Alex Morgan",
+      "username":"alexcodes",
+      "email":"alex@example.com",
+      "bio":"",
+      "avatar":""
     }
   }
 }
 ```
 
-The token is signed with HS256 and contains `sub` (account ID), `iat` (issued-at seconds) and `exp` (expiration seconds). Duration comes from `JWT_EXPIRES_IN`, default `1d`. It contains no email, password or profile data. Subsequent protected requests must send the actual returned token, not the example placeholder. JWT verification also checks that the account still exists.
-
-Errors: 400 `VALIDATION_ERROR` for invalid input; 401 `INVALID_CREDENTIALS` for either wrong password or nonexistent email; shared 400/403/413/415/429/500 errors. Both credential failures return the same payload:
+Errores: 400 VALIDATION_ERROR por input inválido; 401 INVALID_CREDENTIALS tanto para contraseña incorrecta como email inexistente; errores globales. Ambas credenciales fallidas devuelven exactamente:
 
 ```json
 {"error":{"code":"INVALID_CREDENTIALS","message":"Invalid email or password"}}
 ```
 
-Login never returns hashes or credentials. An invalid server signing configuration is masked by the shared 500 envelope.
+Se compara un hash ficticio en memoria cuando el email no existe. Una configuración de firma inválida conserva el 500 genérico del middleware global.
 
 ## GET /api/users/me
 
-Read the authenticated account. Required header: `Authorization: Bearer <token>`. No body, path variables or query parameters. Query IDs/usernames are ignored.
+Consulta privada. Requiere Bearer; sin body, variables de ruta ni query. No se redirige a otra cuenta por identificadores del cliente.
 
-200 own-profile response:
+200, perfil propio:
 
 ```json
 {
   "data": {
     "user": {
-      "id": "507f1f77bcf86cd799439011",
-      "name": "Alex Morgan",
-      "username": "alexcodes",
-      "email": "alex@example.com",
-      "bio": "Software developer",
-      "avatar": "https://example.com/avatar.png",
-      "createdAt": "2026-11-20T12:00:00.000Z",
-      "updatedAt": "2026-11-20T13:00:00.000Z"
+      "id":"507f1f77bcf86cd799439011",
+      "name":"Alex Morgan",
+      "username":"alexcodes",
+      "email":"alex@example.com",
+      "bio":"Software developer",
+      "avatar":"https://example.com/avatar.png",
+      "createdAt":"2026-11-27T12:00:00.000Z",
+      "updatedAt":"2026-11-27T13:00:00.000Z"
     }
   }
 }
 ```
 
-Dates are ISO strings for accounts created through this API. Legacy documents without timestamps may omit those properties. Email and both timestamps belong to the own-profile projection; hashes and internal fields are excluded.
-
-Errors: 401 `UNAUTHORIZED`; 404 `USER_NOT_FOUND` if the account disappears after authentication; shared 403/500. A previously deleted JWT subject normally fails at authentication with 401. The post-authentication disappearance response is:
-
-```json
-{"error":{"code":"USER_NOT_FOUND","message":"Profile not found."}}
-```
+Errores: 401 UNAUTHORIZED; 404 USER_NOT_FOUND si el usuario desaparece después de autenticar (`Profile not found.`); errores globales CORS/servidor. Si ya había sido eliminado antes de validar el JWT, se devuelve 401.
 
 ## GET /api/users/:username
 
-Read a public profile. Public; no headers or body required. Required route parameter `username` follows the registration username rules after trim/lowercase. URL-encode path values. Lookup is case-insensitive for legacy documents too. No query parameters. `/me` is the protected own-profile route, including `/ME`.
+Consulta pública, sin headers obligatorios ni body. Username requerido en la ruta; aplicar encodeURIComponent al construirla. Se recorta y normaliza a minúsculas, valida 3–30 caracteres ASCII alfanuméricos/`_` y busca con collation compatible con documentos antiguos. No define query.
 
-Example: `GET /api/users/ALEXCODES` returns 200:
+Ejemplo: `GET /api/users/ALEXCODES`. 200:
 
 ```json
 {
   "data": {
     "user": {
-      "id": "507f1f77bcf86cd799439011",
-      "name": "Alex Morgan",
-      "username": "alexcodes",
-      "bio": "Software developer",
-      "avatar": "https://example.com/avatar.png",
-      "createdAt": "2026-11-20T12:00:00.000Z"
+      "id":"507f1f77bcf86cd799439011",
+      "name":"Alex Morgan",
+      "username":"alexcodes",
+      "bio":"Software developer",
+      "avatar":"https://example.com/avatar.png",
+      "createdAt":"2026-11-27T12:00:00.000Z"
     }
   }
 }
 ```
 
-Exactly these public fields are serialized; `createdAt` may be omitted on legacy documents. Email, `updatedAt`, passwords and internal fields are excluded. An optional Authorization header does not make this projection private or select the own profile.
+Email y updatedAt no aparecen. Un Authorization opcional no transforma esta proyección en privada: este endpoint de usuarios no aplica el middleware JWT opcional de posts. `/me`, incluido `/ME`, es la ruta privada registrada antes que el parámetro.
 
-Errors: 400 `VALIDATION_ERROR` for an invalid username; 404 `USER_NOT_FOUND` for a valid absent username (`Profile not found.`); shared 403/500. Invalid parameter example:
+Errores: 400 VALIDATION_ERROR por username inválido; 404 USER_NOT_FOUND (`Profile not found.`) para username válido inexistente; CORS/servidor.
 
 ```json
-{
-  "error": {
-    "code": "VALIDATION_ERROR",
-    "message": "Invalid username.",
-    "details": [{ "field": "username", "message": "Username must contain 3 to 30 letters, numbers, or underscores." }]
-  }
-}
+{"error":{"code":"VALIDATION_ERROR","message":"Invalid username.","details":[{"field":"username","message":"Username must contain 3 to 30 letters, numbers, or underscores."}]}}
 ```
 
 ## PATCH /api/users/me
 
-Partially update the authenticated profile. Required headers: `Authorization: Bearer <token>` and `Content-Type: application/json`. No path or query parameters.
+Actualización parcial propia. Requiere Bearer y Content-Type JSON. Sin parámetros de ruta/query. Al menos un campo editable:
 
 ```json
-{
-  "name": "Alex Morgan",
-  "username": "alexdev",
-  "bio": "Software developer",
-  "avatar": "https://example.com/avatar.png"
-}
+{"name":"Alex Morgan","username":"alexdev","bio":"Software developer","avatar":"https://example.com/avatar.png"}
 ```
 
-| Field | Required | Rules |
-| --- | --- | --- |
-| `name` | Optional | String; trim; 2–80 JavaScript string code units. |
-| `username` | Optional | String; trim/lowercase; 3–30 ASCII letters, digits or underscores; unique, excluding the current account. Keeping the current username is allowed. |
-| `bio` | Optional | String; trim; at most 500 JavaScript string code units; `""` clears it. |
-| `avatar` | Optional | String; trim; at most 2048 JavaScript string code units; absolute `http://` or `https://` URL with hostname, no embedded credentials or whitespace; `""` clears it. Stores a URL reference, not an uploaded image. |
+| Campo opcional | Reglas |
+| --- | --- |
+| name | String, trim; 2–80 unidades UTF-16. |
+| username | String, trim/minúsculas; 3–30 ASCII alfanuméricos o `_`; único excluyendo al propio usuario. Puede conservar el username actual. |
+| bio | String, trim; hasta 500 unidades UTF-16; `""` lo borra. |
+| avatar | String, trim; URL absoluta HTTP/HTTPS con hostname, sin credenciales incrustadas ni espacios; hasta 2048 unidades UTF-16; `""` la borra. Es una referencia URL, no un archivo. |
 
-At least one field is required. An empty object, array, null, wrong type or unknown field rejects the entire request. This includes `id`, `_id`, `userId`, `email`, password fields, timestamps, roles and MongoDB operators. Unlike register/login, extra fields are errors. Omitted fields remain unchanged. Only the JWT account is updated; changing `username` cannot select another account.
+Se rechazan objeto vacío, array, null, tipos incorrectos y cualquier campo adicional: id, `_id`, userId, email, contraseñas, fechas, roles u operadores MongoDB. A diferencia de registro/login, los extras invalidan el body completo. Los campos omitidos se conservan. Se usa un `$set` construido explícitamente y el ID del JWT.
 
-200 returns `{ "data": { "user": ... } }` with the **complete own-profile shape shown for GET /me**, including email and timestamps. `createdAt` is preserved; `updatedAt` changes. Hashes and internal fields are excluded.
+200: `{ "data": { "user": <perfil propio completo mostrado en GET /me> } }`, incluyendo email y ambas fechas. Conserva createdAt y actualiza updatedAt.
 
-Errors: 400 `VALIDATION_ERROR`; 401 `UNAUTHORIZED`; 404 `USER_NOT_FOUND` (`Profile not found.`) if the account disappears after authentication; 409 `DUPLICATE_KEY` for an occupied username (including a unique-index race); shared 400/403/413/415/500 errors. Precheck duplicate example:
+Errores: 400 VALIDATION_ERROR; 401 UNAUTHORIZED; 404 USER_NOT_FOUND si desaparece tras autenticar; 409 DUPLICATE_KEY por username ocupado, incluida carrera real de índice; errores globales.
 
 ```json
 {"error":{"code":"DUPLICATE_KEY","message":"Username is already in use."}}
 ```
-
-An invalid/forbidden-field example:
 
 ```json
 {"error":{"code":"VALIDATION_ERROR","message":"Provide only editable profile fields: name, username, bio, avatar."}}
@@ -248,23 +198,25 @@ An invalid/forbidden-field example:
 
 ## PATCH /api/users/me/password
 
-Change the authenticated account's password. Required headers: `Authorization: Bearer <token>` and `Content-Type: application/json`. No path or query parameters.
+Cambio propio de contraseña. Requiere Bearer y Content-Type JSON. Sin parámetros de ruta/query; body con exactamente estos campos:
 
 ```json
 {"currentPassword":"ExamplePassword123!","newPassword":"ReplacementPassword456!"}
 ```
 
-Both fields are required nonblank strings. No other fields are accepted, including `confirmPassword` and account identifiers. Passwords preserve spaces and case. `currentPassword` has a 72 UTF-8 byte maximum and supports legacy passwords shorter than 8 characters. `newPassword` has at least 8 Unicode code points, a 72 UTF-8 byte maximum, and must differ from the current password. The current password is verified before checking the new password's length/difference policy, after required/type/extra-field validation.
+Ambos son strings obligatorios no vacíos. No admite confirmPassword ni identificadores adicionales. CurrentPassword conserva espacios/case, permite claves antiguas cortas y exige máximo de 72 bytes UTF-8. NewPassword conserva sus caracteres, exige mínimo de 8 puntos de código Unicode, máximo de 72 bytes UTF-8 y ser diferente de la actual.
 
-200 response:
+Después de validar campos/tipos/extras, se verifica la contraseña actual antes de comprobar longitud/diferencia de la nueva. Se genera un hash bcrypt y actualiza con filtro por ID y hash anterior, evitando sobrescribir un cambio concurrente.
+
+200:
 
 ```json
 {"data":{"message":"Password updated successfully"}}
 ```
 
-Only the password hash and `updatedAt` change. No password, hash, profile or new JWT is returned. Old-password login subsequently fails; new-password login succeeds. Previously issued JWTs **remain valid until expiration** while their account exists and the signing secret stays valid. No session revocation exists in this module.
+Solo cambian passwordHash y updatedAt; no retorna perfil, contraseña, hash ni nuevo token. La contraseña anterior deja de servir para login. **Los JWT anteriores siguen vigentes hasta expirar**, mientras la cuenta exista y el secreto siga siendo válido; no hay revocación ni refresh tokens.
 
-Errors: 400 `VALIDATION_ERROR` for missing/type/extra fields or the new-password policy; 401 `UNAUTHORIZED` for JWT failures; 401 `INVALID_CURRENT_PASSWORD` for a wrong current password; 404 `USER_NOT_FOUND` (`User not found.`) for post-authentication disappearance; 409 `PASSWORD_UPDATE_CONFLICT` if another request changed the hash between verification and update; shared 400/403/413/415/500 errors. Examples:
+Errores: 400 VALIDATION_ERROR por campos/política/clave igual; 401 UNAUTHORIZED por JWT; 401 INVALID_CURRENT_PASSWORD; 404 USER_NOT_FOUND (`User not found.`) si desaparece tras autenticar; 409 PASSWORD_UPDATE_CONFLICT cuando cambió el hash entre verificación y update; errores globales.
 
 ```json
 {"error":{"code":"INVALID_CURRENT_PASSWORD","message":"Current password is incorrect"}}
@@ -278,66 +230,50 @@ Errors: 400 `VALIDATION_ERROR` for missing/type/extra fields or the new-password
 {"error":{"code":"PASSWORD_UPDATE_CONFLICT","message":"Password changed during this request. Please retry."}}
 ```
 
-## Frontend workflow and local requests
+## Errores comunes y orden de middleware
 
-1. Register; handle field errors and duplicate identifiers. Registration does not log in automatically.
-2. Login; take `data.token` and use it as a Bearer header on protected requests. Do not log tokens or passwords.
-3. Load `GET /api/users/me` for private account state; use `GET /api/users/:username` for public views.
-4. Send only edited allowed fields to `PATCH /api/users/me`, and replace local state with its returned profile. Updating a username changes the public URL; the token subject stays the same ID.
-5. Change the password with the current password. Handle `INVALID_CURRENT_PASSWORD` separately from token expiry. Existing JWTs continue to work; the next login requires the new password.
+| HTTP | Code | Caso / mensaje |
+| --- | --- | --- |
+| 400 | INVALID_JSON | JSON mal formado o raíz no admitida por el parser, como null: `Request body must contain valid JSON.` |
+| 400 | VALIDATION_ERROR | Reglas de campos; details puede faltar. |
+| 400 | INVALID_VALUE | Cast de Mongoose: `Invalid request data.` |
+| 401 | UNAUTHORIZED | Bearer ausente/mal formado, JWT inválido/vencido/firma/algoritmo/claims incorrectos o usuario eliminado: `Authentication required.` |
+| 403 | CORS_ORIGIN_DENIED | `Origin is not allowed.` |
+| 404 | NOT_FOUND | Método/ruta no implementados: `Endpoint not found.` |
+| 409 | DUPLICATE_KEY | Conflicto de unicidad, con mensajes según precheck o índice. |
+| 413 | HTTP_ERROR | `Payload Too Large`. |
+| 415 | UNSUPPORTED_MEDIA_TYPE | Body POST/PATCH no JSON: `Content-Type must be application/json.` |
+| 429 | RATE_LIMIT_EXCEEDED | `Too many requests. Please try again later.` |
+| 500 | INTERNAL_SERVER_ERROR | `An unexpected server error occurred.` |
 
-The following PowerShell example sends real requests. Run it only against your own disposable development database; automated tests below create their own local database instead. Repeating this exact registration after success will return 409. No importable collection or extra tool installation is needed.
+CORS, rate limiting y parser se ejecutan antes del controller. Un JSON inválido puede devolver 400 antes de comprobar JWT, y un login con contador agotado devuelve 429 antes de validar credenciales. No asumir que todo 401 implica cerrar sesión: login y contraseña actual tienen códigos propios.
 
-```powershell
-$apiBase = 'http://localhost:3000'
-$registerBody = @{name='Alex Morgan';username='alexcodes';email='alex@example.com';password='ExamplePassword123!'} | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri "$apiBase/api/auth/register" -ContentType 'application/json' -Body $registerBody
-$loginBody = @{email='alex@example.com';password='ExamplePassword123!'} | ConvertTo-Json
-$session = Invoke-RestMethod -Method Post -Uri "$apiBase/api/auth/login" -ContentType 'application/json' -Body $loginBody
-$authHeaders = @{Authorization="Bearer $($session.data.token)"}
-Invoke-RestMethod -Uri "$apiBase/api/users/me" -Headers $authHeaders
-Invoke-RestMethod -Uri "$apiBase/api/users/alexcodes"
-Invoke-RestMethod -Method Patch -Uri "$apiBase/api/users/me" -Headers $authHeaders -ContentType 'application/json' -Body '{"bio":"Software developer"}'
-Invoke-RestMethod -Method Patch -Uri "$apiBase/api/users/me/password" -Headers $authHeaders -ContentType 'application/json' -Body '{"currentPassword":"ExamplePassword123!","newPassword":"ReplacementPassword456!"}'
-```
+## Límites y flujo de frontend
 
-## Operational limits affecting integration
+Registro → login → guardar token según la futura política de sesión → GET /me → PATCH de campos editados → cambio de contraseña. Usar GET /:username para vistas públicas. Ejemplos listos para consumir los exports actuales: [guía de integración](frontend-integration.md).
 
-| Setting | Default / behavior |
+| Configuración | Valor por defecto / efecto |
 | --- | --- |
-| `JWT_EXPIRES_IN` | `1d`; positive integer with `s`, `m`, `h` or `d`. Expired tokens require login. |
-| `REGISTER_RATE_LIMIT_MAX` | 5 POST attempts per IP per window. |
-| `LOGIN_RATE_LIMIT_MAX` | 10 POST attempts per IP per window, separate from registration. |
-| `AUTH_RATE_LIMIT_WINDOW_MS` | 900000 (15 minutes). Successful and rejected attempts count, including malformed JSON/media type errors. |
-| Rate-limit headers | Standard draft-8 `RateLimit`, `RateLimit-Policy`; 429 also sends `Retry-After`. Respect retry timing. |
-| Rate-limit store | In-memory per application process. Restart resets counters; multiple instances require a shared-store design beyond this task. |
-| `JSON_BODY_LIMIT_BYTES` | 16384 (16 KiB); configured range 1–1048576 bytes. |
-| `CORS_ORIGINS` | Development default: `http://localhost:5173,http://127.0.0.1:5173`. Production requires an explicit list of complete HTTP/S origins, no wildcard, credentials, path, query or fragment. |
-| CORS requests | Unknown or `null` Origin: 403. Clients without Origin work. Allowed origins receive reflected origin and `Vary: Origin`; credentials/cookies are not enabled. |
-| CORS preflight | OPTIONS supports GET/POST/PATCH and Content-Type/Authorization; 204 for allowed preflight; max age 600 seconds; does not consume login/register limits. Rate-limit response headers are exposed to browsers. |
-| `TRUST_PROXY` | `false`; only explicitly configured proxy IPs/CIDRs are trusted. Never spoof `X-Forwarded-For` to test identities. IPv6 clients are grouped by /56 for rate limiting. |
+| JWT_EXPIRES_IN | 1d; entero positivo con s/m/h/d; vencido requiere login. |
+| REGISTER_RATE_LIMIT_MAX | 5 intentos por IP por ventana. |
+| LOGIN_RATE_LIMIT_MAX | 10 intentos, contador independiente. |
+| AUTH_RATE_LIMIT_WINDOW_MS | 900000 (15 minutos); cuentan éxitos, validaciones fallidas, JSON/media type incorrectos y credenciales inválidas. |
+| Headers de límites | RateLimit, RateLimit-Policy y Retry-After en 429, expuestos por CORS. |
+| Store de límites | Memoria por proceso; reiniciar resetea contadores. Un store compartido para varios procesos queda fuera de este MVP. |
+| JSON_BODY_LIMIT_BYTES | 16384; rango configurable 1–1048576. |
+| CORS_ORIGINS | Desarrollo: http://localhost:5173 y http://127.0.0.1:5173. Producción exige lista explícita. Origin no permitido/null devuelve 403; sin Origin funciona. |
+| Preflight | OPTIONS permite GET/POST/PUT/PATCH/DELETE y Content-Type/Authorization; 204, max-age 600; no consume cuotas auth. Sin cookies ni wildcard; Vary: Origin. |
+| TRUST_PROXY | false; solo IP/CIDR configurados explícitamente. IPv6 se agrupa por /56 para límites; no confiar en headers reenviados sin proxy autorizado. |
 
-CORS controls browser access, not account identity. Own-profile/password routes have JWT authentication and no dedicated auth-attempt rate limiter. Existing shared error handling and security controls remain enabled in integration tests; functional test apps explicitly increase register/login quotas to avoid interfering with their storage assertions. Rate-limit boundary behavior is exercised separately in `test/security.test.js`.
+Instalación, variables y arranque: [README](../README.md). Desde backend: `npm ci`, `npm run dev` o `npm start`. Conservar `.env` existente y su URI; la aplicación selecciona coffeezone explícitamente. No usar producción para solicitudes de ejemplo que creen cuentas.
 
-## Reproducing verification
-
-Use Node.js 24.x and the committed lockfile. From the repository root:
+## Pruebas
 
 ```sh
-cd backend
-npm ci
 npm test
 npm run test:integration
 ```
 
-Only the new complete-contract HTTP suite:
+La [matriz de usuarios](users-api-test-matrix.md) conserva la trazabilidad original. La [auditoría final](posts-api-test-matrix.md) distingue pruebas unitarias, MongoDB temporal, replica set y verificación de arranque real. El flujo completo en `test/interactions.integration.test.js` usa HTTP para registrar/loguear A/B, perfiles, contraseña, posts, likes y comentarios, y verifica cascada, concurrencia y rollback con una base local única.
 
-```sh
-npm test -- --test-reporter=spec test/usersApi.integration.test.js
-```
-
-`npm test` already includes this file, profile/password HTTP tests and the existing unit/security/startup tests. The new suite always starts its own MongoDB process on `127.0.0.1`, ignores both MongoDB environment URIs, uses locally generated JWT secrets, initializes real unique indexes, snapshots both fictitious accounts and cleans up HTTP/Mongoose/MongoDB in `finally`. It does not load `.env`. Stopping the memory server removes its temporary database files. No mocks are used in this new suite.
-
-`npm run test:integration` separately exercises registration races against actual unique indexes. It uses local MongoDB by default. The existing optional `MONGODB_TEST_URI` mode creates and drops `coffee_zone_auth_test_<uuid>` on that server: use only a dedicated testing server/account, never production. For entirely local execution, ensure that variable is unset in the shell. No remote mode was needed for this verification.
-
-`mongodb-memory-server` may download the official MongoDB binary on first execution; network access and permission to run a local process are required. Subsequent runs can use its binary cache. The suite fails if MongoDB cannot start; persistence is never simulated. See [the requirement-to-test matrix](users-api-test-matrix.md) for executed coverage and results. Local server installation, environment variables and startup commands are in the [backend README](../README.md).
+Las suites no cargan credenciales locales para sus fixtures. La integración separada usa MongoDB temporal por defecto; si MONGODB_TEST_URI existe activa el modo remoto de testing. Mantenerla sin definir para pruebas exclusivamente locales, nunca apuntarla a producción ni a la base existente test. El binario oficial de MongoDB puede descargarse en la primera ejecución; los procesos se detienen al finalizar.
