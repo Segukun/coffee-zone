@@ -16,21 +16,28 @@ export function validateLogin(values) {
 
 export function validateRegister(values) {
   const errors = {};
+  const name = values.name.trim();
+  const username = values.username.trim();
+  const email = values.email.trim();
 
-  if (!values.name.trim()) {
-    errors.name = 'Enter your name.';
+  if (name.length < 2 || name.length > 80) {
+    errors.name = 'Name must contain between 2 and 80 characters.';
   }
 
-  if (!values.username.trim()) {
-    errors.username = 'Choose a username.';
-  } else if (!/^[a-zA-Z0-9_]+$/.test(values.username.trim())) {
-    errors.username = 'Use only letters, numbers and underscores, without @.';
+  if (!/^[a-zA-Z0-9_]{3,30}$/.test(username)) {
+    errors.username = 'Use 3 to 30 letters, numbers or underscores, without @.';
   }
 
-  Object.assign(errors, validateLogin(values));
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    errors.email = 'Enter a valid email address of up to 254 characters.';
+  }
 
-  if (values.password && (values.password.length < 8 || !/[a-zA-Z]/.test(values.password) || !/[0-9]/.test(values.password))) {
-    errors.password = 'Use at least 8 characters, including a letter and a number.';
+  if (!values.password.trim()) {
+    errors.password = 'Enter your password.';
+  } else if ([...values.password].length < 8) {
+    errors.password = 'Password must contain at least 8 characters.';
+  } else if (new TextEncoder().encode(values.password).length > 72) {
+    errors.password = 'Password must not exceed 72 UTF-8 bytes.';
   }
 
   if (!values.confirmPassword) {
