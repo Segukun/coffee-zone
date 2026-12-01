@@ -2001,3 +2001,38 @@
     padding-inline: var(--space-5);
   }
 }
+.session-status {
+  display: grid;
+  gap: 1rem;
+  padding: 2rem;
+}
+
+.session-logout {
+  cursor: pointer;
+  font: inherit;
+}
+
+.session-mobile-control {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .session-mobile-control {
+    display: inline-flex;
+    font: inherit;
+    font-size: calc(0.75rem * var(--font-scale));
+    padding: var(--space-2);
+    cursor: pointer;
+  }
+}
+
+@media (max-width: 599px) {
+  .sidebar {
+    position: relative;
+  }
+  .session-mobile-control {
+    position: absolute;
+    top: var(--space-4);
+    right: var(--space-4);
+  }
+}

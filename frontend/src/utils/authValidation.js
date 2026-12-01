@@ -3,12 +3,14 @@ export function validateLogin(values) {
 
   if (!values.email.trim()) {
     errors.email = 'Enter your email address.';
-  } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email.trim())) {
+  } else if (values.email.trim().length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email.trim())) {
     errors.email = 'Enter a valid email address.';
   }
 
-  if (!values.password) {
+  if (!values.password.trim()) {
     errors.password = 'Enter your password.';
+  } else if (new TextEncoder().encode(values.password).length > 72) {
+    errors.password = 'Password must not exceed 72 UTF-8 bytes.';
   }
 
   return errors;

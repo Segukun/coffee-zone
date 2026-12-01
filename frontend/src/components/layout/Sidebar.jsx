@@ -3,7 +3,7 @@ import { IoHomeOutline, IoSettingsOutline } from 'react-icons/io5';
 import { CgProfile } from 'react-icons/cg';
 import Avatar from '../common/Avatar.jsx';
 import BrandLogo from '../common/BrandLogo.jsx';
-import useData from '../../hooks/useData.js';
+import useAuth from '../../hooks/useAuth.js';
 
 const navigationItems = [
   { to: '/', label: 'Home', icon: IoHomeOutline },
@@ -12,12 +12,15 @@ const navigationItems = [
 ];
 
 export default function Sidebar() {
-  const { profile } = useData();
-  const initials = profile.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase();
+  const { user, isAuthenticated, status, logout } = useAuth();
+  const initials = user?.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase();
 
   return (
     <aside className="sidebar" aria-label="Main sidebar">
       <Link className="sidebar-brand" to="/" aria-label="Coffee Zone · Home"><BrandLogo /></Link>
+      {isAuthenticated
+        ? <button className="outline-link session-mobile-control" type="button" onClick={logout}>Logout</button>
+        : <Link className="outline-link session-mobile-control" to="/login">Login</Link>}
       <nav className="main-nav" aria-label="Main navigation">
         {navigationItems.map(({ to, label, icon: NavigationIcon }) => (
           <NavLink key={to} to={to} end className={({ isActive }) => `nav-link${isActive ? ' is-active' : ''}`}>
@@ -27,10 +30,13 @@ export default function Sidebar() {
         ))}
       </nav>
       <div className="sidebar-bottom">
-        <Link className="user-placeholder" to="/profile" aria-label="Your local profile">
-          <Avatar initials={initials} src={profile.avatarUrl} accent />
-          <div><strong>{profile.name}</strong><span>@{profile.username}</span></div>
-        </Link>
+        {isAuthenticated ? <>
+          <Link className="user-placeholder" to="/profile" aria-label="Your account profile">
+            <Avatar initials={initials} src={user.avatar} accent />
+            <div><strong>{user.name}</strong><span>@{user.username}</span></div>
+          </Link>
+          <button className="outline-link session-logout" type="button" onClick={logout}>Logout</button>
+        </> : <Link className="outline-link" to="/login">{status === 'initializing' ? 'Checking session...' : 'Login'}</Link>}
         <p className="sidebar-copyright">Coffee Zone © 2026</p>
       </div>
     </aside>

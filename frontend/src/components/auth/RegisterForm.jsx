@@ -3,6 +3,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import AuthField from './AuthField.jsx';
 import authApi from '../../services/authApi.js';
 import { validateRegister } from '../../utils/authValidation.js';
+import { authFeedback } from '../../utils/authFeedback.js';
+import { ApiError } from '../../services/ApiError.js';
 
 export default function RegisterForm() {
   const navigate = useNavigate();
@@ -40,27 +42,24 @@ export default function RegisterForm() {
     setIsSubmitting(true);
 
     try {
-      await authApi.register({
+      const result = await authApi.register({
         name: values.name.trim(),
         username: values.username.trim(),
         email: values.email.trim(),
         password: values.password,
       }, { signal: controller.signal });
 
-      if (!controller.signal.aborted) navigate('/login', { replace: true });
-    } catch (error) {
-      if (controller.signal.aborted) return;
-
-      const fieldErrors = {};
-      for (const { field, message } of error.details ?? []) {
-        if (['name', 'username', 'email', 'password'].includes(field) && !fieldErrors[field]) {
-          fieldErrors[field] = message;
-        }
+      if (typeof result?.data?.user?.id !== 'string' || !result.data.user.id) {
+        throw new ApiError('The API returned an unexpected registration response.', { code: 'INVALID_RESPONSE' });
       }
 
-      setErrors(fieldErrors);
-      setNotice(error.message);
-      const firstField = Object.keys(fieldErrors)[0];
+      if (!controller.signal.aborted) navigate('/login', { replace: true });
+    } catch (error) {
+      if (controller.signal.aborted || error.name === 'AbortError') return;
+      const feedback = authFeedback(error, ['name', 'username', 'email', 'password']);
+      setErrors(feedback.fields);
+      setNotice(feedback.message);
+      const firstField = Object.keys(feedback.fields)[0];
       if (firstField) form.elements.namedItem(firstField).focus();
     } finally {
       if (requestRef.current === controller) requestRef.current = null;

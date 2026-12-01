@@ -57,13 +57,30 @@ function cancelled(error, signal) {
 export function createApiClient({ baseUrl = apiBaseUrl, getToken = () => null, fetchImpl = (...args) => fetch(...args) } = {}) {
   const normalizedBase = normalizeApiBaseUrl(baseUrl);
   let tokenProvider = getToken;
+  let authFailureHandler = null;
+  let authSignalProvider = () => undefined;
   function setTokenProvider(provider) {
     if (typeof provider !== 'function') throw new ApiError('Provide a token provider function.', { code: 'INVALID_REQUEST' });
     tokenProvider = provider;
   }
   setTokenProvider(getToken);
 
-  async function request(method, path, data, { query, headers: extraHeaders, auth = false, signal } = {}) {
+  function setAuthFailureHandler(handler) {
+    if (handler !== null && typeof handler !== 'function') throw new ApiError('Provide an authentication failure handler.', { code: 'INVALID_REQUEST' });
+    authFailureHandler = handler;
+  }
+
+  function setAuthSignalProvider(provider) {
+    if (typeof provider !== 'function') throw new ApiError('Provide an authentication signal provider.', { code: 'INVALID_REQUEST' });
+    authSignalProvider = provider;
+  }
+
+  async function performRequest(method, path, data, { query, headers: extraHeaders, auth = false, signal } = {}, authContext) {
+    if (auth) {
+      const sessionSignal = authSignalProvider();
+      if (sessionSignal) signal = signal ? AbortSignal.any([signal, sessionSignal]) : sessionSignal;
+      authContext.signal = signal;
+    }
     cancelled(undefined, signal);
     const url = buildApiUrl(normalizedBase, path, query);
     const sensitive = [];
@@ -99,6 +116,7 @@ export function createApiClient({ baseUrl = apiBaseUrl, getToken = () => null, f
       }
       if (/\s/.test(token.trim())) throw new ApiError('The authentication token is invalid.', { code: 'AUTH_TOKEN_UNAVAILABLE' });
       sensitive.push(token, token.trim());
+      authContext.token = token;
       try { headers.set('Authorization', 'Bearer ' + token.trim()); } catch {
         throw new ApiError('The authentication token is invalid.', { code: 'AUTH_TOKEN_UNAVAILABLE' });
       }
@@ -137,8 +155,21 @@ export function createApiClient({ baseUrl = apiBaseUrl, getToken = () => null, f
     return payload;
   }
 
+  async function request(method, path, data, options) {
+    const authContext = {};
+    try {
+      return await performRequest(method, path, data, options, authContext);
+    } catch (error) {
+      if (options?.auth && error.status === 401 && error.code === 'UNAUTHORIZED'
+        && !authContext.signal?.aborted) authFailureHandler?.(error, authContext.token);
+      throw error;
+    }
+  }
+
   return {
     setTokenProvider,
+    setAuthFailureHandler,
+    setAuthSignalProvider,
     get: (path, options) => request('GET', path, undefined, options),
     post: (path, data, options) => request('POST', path, data, options),
     put: (path, data, options) => request('PUT', path, data, options),

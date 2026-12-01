@@ -1,12 +1,20 @@
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import AuthField from './AuthField.jsx';
 import { validateLogin } from '../../utils/authValidation.js';
+import { authFeedback } from '../../utils/authFeedback.js';
+import useAuth from '../../hooks/useAuth.js';
 
 export default function LoginForm() {
+  const { login, error: sessionError } = useAuth();
+  const navigate = useNavigate();
+  const requestRef = useRef(null);
   const [values, setValues] = useState({ email: '', password: '' });
   const [errors, setErrors] = useState({});
   const [notice, setNotice] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => () => requestRef.current?.abort(), []);
 
   function handleChange(event) {
     const { name, value } = event.target;
@@ -15,22 +23,40 @@ export default function LoginForm() {
     setNotice('');
   }
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
+    if (requestRef.current) return;
+    const form = event.currentTarget;
     const nextErrors = validateLogin(values);
     setErrors(nextErrors);
     setNotice('');
 
     if (Object.keys(nextErrors).length) {
-      event.currentTarget.elements.namedItem(Object.keys(nextErrors)[0]).focus();
+      form.elements.namedItem(Object.keys(nextErrors)[0]).focus();
       return;
     }
 
-    setNotice('Your form is valid, but login is not available yet. The authentication API still needs to be connected.');
+    const controller = new AbortController();
+    requestRef.current = controller;
+    setIsSubmitting(true);
+    try {
+      await login(values, { signal: controller.signal });
+      if (!controller.signal.aborted) navigate('/', { replace: true });
+    } catch (error) {
+      if (controller.signal.aborted || error.name === 'AbortError') return;
+      const feedback = authFeedback(error, ['email', 'password']);
+      setErrors(feedback.fields);
+      setNotice(feedback.message);
+      const firstField = Object.keys(feedback.fields)[0];
+      if (firstField) form.elements.namedItem(firstField).focus();
+    } finally {
+      if (requestRef.current === controller) requestRef.current = null;
+      if (!controller.signal.aborted) setIsSubmitting(false);
+    }
   }
 
   return (
-    <form className="auth-form" onSubmit={handleSubmit} noValidate aria-label="Login">
+    <form className="auth-form" onSubmit={handleSubmit} noValidate aria-label="Login" aria-busy={isSubmitting}>
       <AuthField
         id="login-email"
         name="email"
@@ -40,6 +66,7 @@ export default function LoginForm() {
         placeholder="you@example.com"
         value={values.email}
         onChange={handleChange}
+        readOnly={isSubmitting}
         error={errors.email}
       />
       <AuthField
@@ -51,6 +78,7 @@ export default function LoginForm() {
         placeholder="Enter your password"
         value={values.password}
         onChange={handleChange}
+        readOnly={isSubmitting}
         error={errors.password}
       />
       <div className="auth-options">
@@ -62,10 +90,10 @@ export default function LoginForm() {
           Forgot password?
         </button>
       </div>
-      <button className="auth-submit" type="submit">Login</button>
-      <p className="auth-form-notice" role="status">{notice}</p>
+      <button className="auth-submit" type="submit" disabled={isSubmitting}>{isSubmitting ? 'Signing in...' : 'Login'}</button>
+      <p className="auth-form-notice" role="alert">{notice || sessionError?.message}</p>
       <p className="auth-switch">Don't have an account? <Link to="/register">Sign Up</Link></p>
-      <p className="auth-pending-note">Backend connection pending. Login, remembered sessions and password recovery are not available yet.</p>
+      <p className="auth-pending-note">Your session lasts for this browser tab. Password recovery is not available yet.</p>
     </form>
   );
 }
