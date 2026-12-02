@@ -288,3 +288,84 @@ for (const status of ['initializing', 'unavailable', 'authenticating', 'anonymou
     assert.equal(authRouteDecision(status, 'guest'), status === 'authenticated' ? 'home' : ['initializing', 'unavailable'].includes(status) ? 'wait' : 'allow');
   });
 }
+
+test('profile updates publish the real response to subscribers without another /me or JWT change', async () => {
+  const patch = deferred();
+  const { store, calls, values } = setup((url, request) => request.method === 'PATCH' ? patch.promise : json({ data: { user } }), 'saved-token');
+  await store.initialize();
+  let observed;
+  const unsubscribe = store.subscribe(() => { observed = store.getSnapshot().user; });
+  const first = store.updateUser({ name: 'Updated Account' });
+  const second = store.updateUser({ name: 'Updated Account' });
+  assert.equal(first, second);
+  const refreshDuringUpdate = store.refreshUser();
+  patch.resolve(json({ data: { user: { ...user, name: 'Updated Account' } } }));
+  const updated = await first;
+  assert.deepEqual(await refreshDuringUpdate, updated);
+  assert.equal(observed.name, 'Updated Account');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1][1].method, 'PATCH');
+  assert.equal(values.get(sessionStorageKey), 'saved-token');
+  unsubscribe();
+});
+
+test('duplicate profile update errors retain the account and permit a corrected retry', async () => {
+  let conflict = true;
+  const { store } = setup((url, request) => request.method !== 'PATCH' ? json({ data: { user } })
+    : conflict ? json({ error: { code: 'DUPLICATE_KEY', message: 'Username is already in use.' } }, 409)
+      : json({ data: { user: { ...user, username: 'new_username' } } }), 'saved-token');
+  await store.initialize();
+  await assert.rejects(store.updateUser({ username: 'occupied' }), { code: 'DUPLICATE_KEY' });
+  assert.deepEqual(store.getSnapshot().user, user);
+  conflict = false;
+  await store.updateUser({ username: 'new_username' });
+  assert.equal(store.getSnapshot().user.username, 'new_username');
+});
+
+test('a refresh started before PATCH cannot overwrite the confirmed account update', async () => {
+  const staleProfile = deferred();
+  let delay = false;
+  const { store } = setup((url, request) => request.method === 'PATCH'
+    ? json({ data: { user: { ...user, bio: 'Confirmed biography' } } })
+    : delay ? staleProfile.promise : json({ data: { user } }), 'saved-token');
+  await store.initialize();
+  delay = true;
+  const refresh = store.refreshUser();
+  await store.updateUser({ bio: 'Confirmed biography' });
+  staleProfile.resolve(json({ data: { user } }));
+  assert.equal((await refresh).bio, 'Confirmed biography');
+  assert.equal(store.getSnapshot().user.bio, 'Confirmed biography');
+});
+
+test('logout cancels profile writes and their late results cannot change a subsequent session', async () => {
+  const patch = deferred();
+  const { store } = setup((url, request) => request.method === 'PATCH' ? patch.promise : normalResponse(url), 'saved-token');
+  await store.initialize();
+  const updating = store.updateUser({ name: 'Old Session Update' });
+  const outcome = updating.catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  store.logout();
+  await store.login(credentials);
+  patch.resolve(json({ data: { user: { ...user, name: 'Old Session Update' } } }));
+  assert.equal((await outcome).name, 'AbortError');
+  assert.equal(store.getSnapshot().user.name, user.name);
+});
+
+test('malformed profile responses and a different account ID never replace the session account', async () => {
+  let wrongAccount = false;
+  const { store } = setup((url, request) => request.method !== 'PATCH' ? json({ data: { user } })
+    : json({ data: { user: wrongAccount ? { ...user, id: 'different-account' } : { id: user.id } } }), 'saved-token');
+  await store.initialize();
+  await assert.rejects(store.updateUser({ name: 'Update' }), { code: 'INVALID_RESPONSE' });
+  assert.deepEqual(store.getSnapshot().user, user);
+  wrongAccount = true;
+  await assert.rejects(store.updateUser({ name: 'Update' }), { code: 'INVALID_RESPONSE' });
+  assert.deepEqual(store.getSnapshot().user, user);
+});
+
+test('anonymous profile updates are rejected locally', async () => {
+  const { store, calls } = setup(normalResponse);
+  await store.initialize();
+  await assert.rejects(store.updateUser({ name: 'Update' }), { code: 'AUTH_TOKEN_MISSING' });
+  assert.equal(calls.length, 0);
+});

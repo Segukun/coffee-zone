@@ -19,6 +19,8 @@ export default function AuthProvider({ children, store: suppliedStore }) {
       login: store.login,
       logout: store.logout,
       refreshUser: store.refreshUser,
+      updateUser: store.updateUser,
+      getCurrentUser: store.getCurrentUser,
       retrySession: () => store.initialize({ retry: true }),
     }}>
       {children}

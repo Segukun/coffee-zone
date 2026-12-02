@@ -1,8 +1,8 @@
 # Coffee Zone — Frontend
 
-Frontend de React + Vite para el MVP, con registro, Login y sesión JWT conectados a la API. Las publicaciones, comentarios y edición de perfil conservan sus servicios locales en memoria y su diseño existente.
+Frontend de React + Vite para el MVP, con registro, Login, sesión JWT, perfil, edición de perfil y cambio de contraseña conectados a la API. Feed, publicaciones de usuario, creación/borrado de posts, likes y comentarios también consumen la API real y conservan el diseño existente.
 
-**Los cambios de contenido se conservan al navegar y se reinician al recargar o cerrar sesión.** El tema y tamaño de texto persisten en localStorage; el JWT de sesión se guarda en sessionStorage. No hay publicación remota ni subida de archivos a un servidor.
+**El contenido se guarda en el backend.** Al recargar se consulta la API. Logout descarta el caché personalizado; las publicaciones públicas siguen siendo legibles como invitado. Tema y tamaño de texto persisten en localStorage y el JWT en sessionStorage. No hay subida de archivos.
 
 ## Tecnologías y requisitos
 
@@ -17,21 +17,42 @@ package.json declara las dependencias y package-lock.json fija las versiones res
 
 ## Instalación y ejecución
 
-Esta integración se prepara en **frontend-auth-session**, creada desde `origin/develop` (`e7536ba`). Desde la raíz del repositorio:
+El trabajo continúa en **develop**, preservando los cambios de integración pendientes. Usar Node 24.x. Desde la raíz del repositorio, en dos terminales:
+
+Backend:
 
 ~~~sh
-cd frontend
-npm install
+cd backend
+npm ci
 npm run dev
 ~~~
 
-Para instalaciones reproducibles con el lockfile, usar npm ci. Abrir la URL que indique Vite. No hace falta iniciar Express ni MongoDB.
+Conservar backend/.env privado y la URI legacy. La aplicación selecciona coffeezone y requiere MongoDB con transacciones; no usar la base test para fixtures. Backend escucha en PORT, por defecto 3000. GET /api/health debe responder 200 con data.status=ok. Las pruebas de esta entrega usan bases locales temporales únicas, nunca la base de aplicación.
+
+Frontend:
+
+~~~sh
+cd frontend
+npm ci
+npm run dev
+~~~
+
+Abrir http://localhost:5173 o http://127.0.0.1:5173. Los flujos reales necesitan Express y MongoDB disponibles; no existe fallback a mocks cuando falla la API. Vite y preview utilizan 5173 con strictPort: si está ocupado, fallan en vez de saltar a un origen no autorizado por CORS. Detener el servidor dev antes de ejecutar preview.
 
 ~~~sh
 npm run lint
 npm run build
 npm run preview
 ~~~
+
+Pruebas desde frontend:
+
+~~~sh
+npm test
+npm run test:integration
+~~~
+
+El primer comando ejecuta unidad/DOM con fetch simulado. La integración opcional requiere npm ci en ambos módulos y permiso para iniciar procesos locales; levanta Vite, Express y un replica set de un nodo con dos cuentas desechables, sin cargar .env ni usar Atlas. Descarga el binario oficial de MongoDB solo si no está en caché. Se cierra todo y se elimina el MongoDB temporal al finalizar. No es una prueba de navegador.
 
 lint revisa JS/JSX sin permitir advertencias. build genera dist/; preview sirve esa compilación para revisión local. node_modules/ y dist/ están ignorados.
 
@@ -49,9 +70,11 @@ Para un entorno nuevo, copiar .env.example a .env (PowerShell: Copy-Item .env.ex
 
 Las variables VITE_* son públicas: no incluir secretos, tokens privados ni credenciales de MongoDB. .env y sus variantes están ignorados; .env.example sí se versiona.
 
+CORS de desarrollo del backend permite exactamente http://localhost:5173 y http://127.0.0.1:5173 por defecto; permite GET/POST/PUT/PATCH/DELETE/OPTIONS, Authorization y Content-Type, y expone RateLimit, RateLimit-Policy y Retry-After. No habilita cookies ni comodines. Cambiar hostname, esquema o puerto cambia el Origin; no ampliar permisos de producción para probar el frontend. VITE_API_URL indica el destino de la API y CORS autoriza el origen del frontend: son configuraciones distintas. Los fallos CORS pueden aparecer como NETWORK_ERROR en el navegador.
+
 ## Cliente HTTP y servicios de API
 
-Registro, Login y sesión utilizan esta infraestructura HTTP. Los servicios de contenido local no la invocan todavía. No se necesita Axios: se utilizan `fetch`, `Headers`, `URL`, `AbortController` y `AbortSignal.any` nativos.
+Registro, Login, sesión, perfiles y cambio de contraseña utilizan esta infraestructura HTTP. Publicaciones, likes y comentarios también usan ese cliente. No se necesita Axios: se utilizan `fetch`, `Headers`, `URL`, `AbortController` y `AbortSignal.any` nativos.
 
 | Archivo en `src/services/` | Responsabilidad |
 | --- | --- |
@@ -61,7 +84,10 @@ Registro, Login y sesión utilizan esta infraestructura HTTP. Los servicios de c
 | `authApi.js` | `register(data, options)` y `login(data, options)`, públicos, mediante POST. |
 | `usersApi.js` | `getMe(options)`, `updateMe(data, options)` y `changePassword(data, options)` privados; `getPublicProfile(username, options)` público. |
 | `api.js` | Exports compatibles de configuración y acceso a `api`, `createApiClient` y `ApiError`. |
-| `localData.js` | Servicios locales actuales, sin cambios ni conexión HTTP. |
+| `postsApi.js` / `commentsApi.js` | Wrappers de los diez endpoints de publicaciones e interacciones, con query, JWT y signal. |
+| `publicationMapping.js` | Adapta las respuestas reales al contrato visual y valida envelopes. |
+| `publicationsStore.js` | Entidades normalizadas, listas paginadas y sincronización de mutaciones. |
+| `localData.js` / `previewPosts.js` | Implementación anterior preservada, sin uso en los flujos activos. |
 
 ### Solicitudes y respuestas
 
@@ -77,7 +103,7 @@ Todos los métodos devuelven **el contenido JSON completo**, sin extraer automá
 
 Los paths son relativos a la base: usar `/users/me`, no `/api/users/me` ni una URL absoluta. Los prefijos repetidos, URLs externas y segmentos `..` se rechazan con `INVALID_REQUEST`. Para parámetros de ruta variables usar `encodeURIComponent`; `usersApi.getPublicProfile` ya lo hace. Las opciones admitidas son `{ query, headers, auth, signal }`. Query acepta un objeto de valores string/número/booleano, arrays como claves repetidas o `URLSearchParams`; omite null/undefined y conserva false/0. Se añaden headers propios sin modificar los originales. No escribir query o fragmentos dentro del path: usar `query`.
 
-Las opciones de headers deben respetar CORS. El backend actual permite GET/POST/PUT/PATCH/DELETE/OPTIONS y los headers Authorization/Content-Type; no agregar X-Request-ID sin configurar CORS explícitamente. La API completa incluye posts, likes y comentarios, pero sus pantallas siguen usando datos locales y no se integran en esta tarea. Contratos actuales: [guía del backend](../backend/docs/frontend-integration.md).
+Las opciones de headers deben respetar CORS. El backend actual permite GET/POST/PUT/PATCH/DELETE/OPTIONS y los headers Authorization/Content-Type; no agregar X-Request-ID sin configurar CORS explícitamente. Las pantallas de posts, likes y comentarios ya consumen los endpoints reales. Contratos actuales: [guía del backend](../backend/docs/frontend-integration.md).
 
 ### JWT y servicios específicos
 
@@ -102,11 +128,11 @@ Una solicitud privada sin token falla localmente con `AUTH_TOKEN_MISSING`, `stat
 
 El transporte no guarda tokens ni accede al almacenamiento. AuthProvider configura `setTokenProvider`, `setAuthSignalProvider` y `setAuthFailureHandler`. Una instancia sin estos últimos hooks conserva el comportamiento anterior. El handler invalida únicamente un 401 `UNAUTHORIZED` de una solicitud autenticada de la sesión vigente; login público e `INVALID_CURRENT_PASSWORD` no cierran sesión. Logout aborta las solicitudes privadas, incluso si tienen un signal propio, y se ignoran respuestas tardías. El cliente no genera ni renueva JWT, no envía cookies y rechaza redirects HTTP. No imprime headers, tokens, cuerpos ni errores de transporte.
 
-Login utiliza `authApi.login`, toma `result.data.token` y carga la cuenta mediante `usersApi.getMe` antes de autenticar y navegar a Home. Sign Up conserva `authApi.register`, validaciones, duplicados y la navegación a Login: el registro no emite token. El perfil y el cambio de contraseña de Settings siguen siendo locales/pendientes de integración; su contrato remoto está en [users-api](../backend/docs/users-api.md).
+Login utiliza `authApi.login`, toma `result.data.token` y carga la cuenta mediante `usersApi.getMe` antes de autenticar y navegar a Home. Sign Up conserva `authApi.register`, validaciones, duplicados y la navegación a Login: el registro no emite token. Perfil y contraseña consumen el [contrato real de usuarios](../backend/docs/users-api.md).
 
 ### Autenticación y sesión
 
-`AuthProvider` monta un único `sessionStore` y expone `useAuth()` con `user`, `status`, `isAuthenticated`, `isInitializing`, `login(credentials, { signal })`, `logout()`, `refreshUser({ signal })` y `retrySession()`. Los componentes no mantienen una segunda copia del token o del usuario autenticado. Sidebar muestra la cuenta real; el perfil de demostración de las pantallas locales sigue separado.
+`AuthProvider` monta un único `sessionStore` y expone `useAuth()` con `user`, `status`, `isAuthenticated`, `isInitializing`, `login(credentials, { signal })`, `logout()`, `refreshUser({ signal })`, `updateUser(changes, { signal })`, `getCurrentUser()` y `retrySession()`. AuthContext es la fuente única del usuario. Sidebar, Profile y los avatares de composición leen esa identidad. El adaptador local traduce `avatar` a `avatarUrl`, sin mantener otro perfil editable.
 
 Estados: `initializing`, `anonymous`, `authenticating`, `authenticated` y `unavailable`. Durante inicialización no se muestran vistas privadas ni se redirige anticipadamente. El store comparte la promesa inicial, incluido el ciclo de montaje de React StrictMode, para no duplicar `/users/me`.
 
@@ -116,11 +142,31 @@ El JWT se guarda bajo `coffee-zone-session-token` en **sessionStorage**, despué
 
 Un 401 `UNAUTHORIZED` al restaurar elimina la sesión. Un fallo temporal de red, 5xx o respuesta inesperada conserva el token y pasa a `unavailable`: se ofrece **Try again** o **Clear session**, sin afirmar que las credenciales hayan vencido. El reintento es explícito, no un bucle automático. Los errores de Login muestran validaciones, credenciales inválidas, 429 con Retry-After o fallo de conexión mediante ApiError; no se navega antes de completar `/me`.
 
-Logout cancela Login/restauración/refresco y solicitudes privadas, borra usuario y token, y aumenta `sessionRevision`. Esa revisión remonta DataProvider y sus pantallas: se descartan contenido, borradores y cachés locales; `dispose` libera URLs de archivos. Un resultado de la sesión anterior no puede restaurar la cuenta, actualizar el UI ni cerrar una sesión posterior. La apariencia se conserva. El cleanup final del proveedor cancela sus tareas; el probe de StrictMode no dispara otra inicialización.
+Logout cancela Login/restauración/refresco y solicitudes privadas, borra usuario y token, y aumenta `sessionRevision`. Esa revisión remonta DataProvider y sus pantallas: se descartan borradores y el caché personalizado de publicaciones. El contenido público puede volver a leerse de la API sin JWT. Un resultado de la sesión anterior no puede restaurar la cuenta, actualizar el UI ni cerrar una sesión posterior. La apariencia se conserva. El cleanup final del proveedor cancela sus tareas; el probe de StrictMode no dispara otra inicialización.
 
 Sign Up conserva diseño, loading, bloqueo de doble envío y redirección a Login sin autenticar. Solo se corrigieron errores concretos: éxitos con envelope inválido no se consideran registros confirmados; cancelaciones y excepciones inesperadas no muestran errores técnicos. Las reglas siguen el backend: nombre 2–80, username 3–30 ASCII/`_`, email hasta 254, contraseña de al menos 8 puntos de código Unicode y máximo 72 bytes UTF-8. Login permite claves antiguas cortas y conserva sus espacios, rechazando vacíos y más de 72 bytes.
 
-Home e hilos permanecen públicos por decisión del equipo. Profile y Settings requieren sesión; Login y Sign Up redirigen a Home cuando ya existe una sesión validada. Las comprobaciones de rutas del frontend complementan la autorización del backend.
+Home, hilos y `/profile/:username` permanecen públicos. `/profile` y Settings requieren sesión; Login y Sign Up redirigen a Home cuando ya existe una sesión validada. Las comprobaciones de rutas del frontend complementan la autorización del backend.
+
+### Perfil y edición conectados
+
+`/profile` usa la cuenta ya validada con GET `/users/me`, sin repetir la consulta. `/profile/:username` usa `usersApi.getPublicProfile(username)` sin JWT. Si el username coincide con el usuario autenticado, se reutiliza su estado privado. Se espera la inicialización de sesión para evitar consultar el mismo perfil por ambas rutas. Solo se muestra Edit Profile si el ID del perfil coincide con el usuario autenticado.
+
+Se presentan name, username, bio y avatar reales; email no se muestra en perfiles públicos. Campos opcionales vacíos se omiten o usan iniciales, y un avatar que no carga también muestra iniciales. Joined utiliza createdAt cuando existe y es una fecha válida; documentos antiguos sin fecha no generan una fecha ficticia. Se distinguen carga, 404 y fallo de red; el reintento es explícito. Navegar a otro username aborta/ignora la respuesta anterior.
+
+El modal conserva el diálogo nativo y los estilos. Edita únicamente name (2–80 unidades UTF-16), username (3–30 ASCII alfanuméricos/`_`), bio (hasta 500) y avatar (URL HTTP/HTTPS hasta 2048, sin credenciales ni espacios, o vacío). Location y banner no son campos soportados. Los controles de subida de foto/banner quedan deshabilitados y explican la limitación; no hay inputs de archivos ni FormData. El campo Avatar URL permite cambiar o borrar el avatar.
+
+Guardar envía solo los campos modificados y recortados con `usersApi.updateMe`, dentro de `sessionStore.updateUser`. Un formulario sin cambios no envía PATCH vacío. Se bloquea doble envío y los errores de username duplicado, validación, red o servidor mantienen el modal y el borrador. La respuesta `result.data.user` actualiza AuthContext directamente, sin GET adicional. Un refresh anterior no puede sobrescribir una actualización confirmada. Cancelar, navegar o cerrar sesión aborta/ignora resultados tardíos.
+
+Si se edita el perfil propio desde su URL pública y cambia username, se reemplaza la URL por `/profile/<username nuevo>`, sin consultar el username obsoleto. Los datos actualizados se reflejan en Sidebar, Profile, compositores y autores propios de las publicaciones normalizadas, sin otra copia editable del perfil.
+
+Posts consume GET `/users/:username/posts` con el mismo mapeo y paginación del feed. Replies queda deshabilitada porque no existe un endpoint de respuestas por usuario. No se muestran mocks ni estadísticas inventadas.
+
+### Cambio de contraseña conectado
+
+Settings → Password usa `usersApi.changePassword` y envía exactamente `{ currentPassword, newPassword }`. La confirmación es local. Se conservan espacios/case de ambas claves; la actual admite claves antiguas cortas y máximo 72 bytes UTF-8. La nueva exige al menos 8 puntos de código Unicode, máximo 72 bytes UTF-8, no estar en blanco y ser distinta de la actual. No se inventa una exigencia de dígitos.
+
+El formulario bloquea doble envío, muestra validaciones y asocia `INVALID_CURRENT_PASSWORD` al campo actual. El 401 de ese código no cierra sesión; un 401 `UNAUTHORIZED` sí sigue el manejo central de sesión. Tras éxito se limpian los tres campos y se informa que la sesión permanece activa. Cancelar, salir de Password o Logout descarta el borrador y cancela/ignora respuestas pendientes. No se registran ni almacenan contraseñas. Los JWT anteriores no se revocan: siguen vigentes hasta expirar, según el backend.
 
 ### Errores, reintentos y cancelación
 
@@ -166,7 +212,7 @@ npm run lint
 npm run build
 ```
 
-Se utiliza `node:test` de Node 24. `test/apiClient.test.js` usa fetch simulado y respuestas nativas para métodos/JSON/FormData, autenticación, errores, Retry-After y AbortSignal. `test/apiConfig.test.js` comprueba normalización, query y paths; también utiliza Vite para verificar realmente `import.meta.env.VITE_API_URL`, deshabilitando la lectura de `.env`. `test/apiServices.test.js` verifica los seis contratos mediante fetch simulado. `test/sessionStore.test.js` cubre sesión, expiración, carreras y decisiones de rutas; `test/authUi.test.js` monta componentes reales mediante Vite y jsdom, única dependencia nueva y solo de desarrollo. Las pruebas no crean usuarios, no usan MongoDB ni realizan solicitudes de red. Pueden requerir permiso para iniciar el subproceso local de Vite; no prueban CORS en un navegador real.
+Se utiliza `node:test` de Node 24. `test/apiClient.test.js` cubre transporte, errores y AbortSignal; `test/apiConfig.test.js`, configuración de Vite sin leer `.env`; `test/apiServices.test.js`, contratos de cuentas. `test/sessionStore.test.js` cubre sesión/perfil y `test/authUi.test.js` monta los componentes reales mediante Vite y jsdom. `test/publicationsApi.test.js` verifica wrappers, mapeos y validaciones; `test/publicationsStore.test.js`, paginación, mutaciones y carreras. Se reutilizan las dependencias existentes. Estas suites usan fetch simulado, no crean usuarios ni usan MongoDB/red. La comprobación HTTP aislada adicional se documenta al final. Pueden requerir permiso para iniciar Vite; no sustituyen CORS en navegador real.
 
 ## Organización
 
@@ -187,19 +233,20 @@ src/
 ├── pages/               # Home, Profile, Settings, Thread, Login,
 │                        # Register y NotFound
 ├── routes/AppRouter.jsx
-├── services/            # Cliente HTTP, sessionStore, authApi/usersApi y localData.js
+├── services/            # HTTP, sesión, publicaciones normalizadas y wrappers de API
 ├── utils/               # previewPosts.js y authValidation.js
 ├── styles/              # variables.css, global.css y layout.css
 ├── App.jsx
 └── main.jsx
 ~~~
 
-App.jsx monta AuthProvider y BrowserRouter; DataProvider conserva los datos locales al navegar y se remonta cuando cambia sessionRevision. AuthGuard administra acceso privado y acceso de invitados. Los layouts usan Outlet y no contienen solicitudes HTTP.
+App.jsx monta AuthProvider y BrowserRouter; DataProvider conserva el caché normalizado de publicaciones al navegar y se remonta cuando cambia sessionRevision. AuthGuard administra acceso privado y acceso de invitados. Los layouts usan Outlet y no contienen solicitudes HTTP.
 
 | Ruta | Página | Acceso |
 | --- | --- | --- |
 | / | HomePage | Público, AppLayout |
 | /profile | ProfilePage | Privado, AppLayout |
+| /profile/:username | ProfilePage | Público, AppLayout |
 | /settings | SettingsPage | Privado, AppLayout |
 | /posts/:postId | ThreadPage | Público, AppLayout |
 | /posts/:postId/comments/:commentId | ThreadPage | Público, AppLayout |
@@ -207,49 +254,75 @@ App.jsx monta AuthProvider y BrowserRouter; DataProvider conserva los datos loca
 | /register | RegisterPage | Invitados, AuthLayout |
 | Otras | NotFoundPage | Público, AppLayout |
 
-## Datos y servicios locales
+## Publicaciones e interacciones
 
-utils/previewPosts.js contiene el perfil inicial de Alex Morgan y cinco publicaciones con comentarios anidados. Home usa el listado unificado; Profile comienza con las tres publicaciones propias presentes en ese listado. Estos ejemplos no son un contrato de API ni representan una sesión autenticada.
+### Servicios y mapeo
 
-services/localData.js crea una instancia independiente con una copia de los datos iniciales y expone:
+postsApi y commentsApi usan apiClient y sus ApiError, proveedor JWT y AbortSignal. Los writes fuerzan auth=true; las lecturas públicas usan JWT cuando AuthContext tiene un usuario validado. Se espera la inicialización de sesión antes de leer listas. No hay un segundo cliente, fetch en componentes ni dependencias nuevas.
 
-- getSnapshot y subscribe para leer y observar el estado compartido.
-- createPost y updatePost para publicar y editar contenido propio.
-- addComment para responder un post o comentario.
-- toggleLike para alternar el like y su contador.
-- updateProfile para guardar campos e imágenes del perfil.
-- dispose para liberar las URLs de archivos que pertenecen al servicio.
+| Backend | Contrato visual |
+| --- | --- |
+| id y postId | IDs reales, sin fixtures. |
+| author público | id, name, username, bio y avatarUrl; no se copian email ni campos privados. |
+| author=null | Deleted user, iniciales de fallback y ninguna acción de propiedad. |
+| author.avatar | author.avatarUrl, con fallback si la imagen falla. |
+| codeSnippet string + language | codeSnippet: { code, language } al recibir. Al enviar se vuelve al contrato plano. |
+| likedByMe | isLiked, junto a likesCount, siempre confirmado por servidor. |
+| commentsCount | Número real; no se fabrican arrays de comentarios. |
+| createdAt/updatedAt | Se conservan las fechas; updatedAt no implica edición del post. |
+| comment | Plano, con postId, autor, content y fechas; sin likes ni replies. |
 
-Las mutaciones son métodos asíncronos que notifican a los componentes mediante useData y useSyncExternalStore. No escriben en localStorage, sessionStorage ni en los archivos JavaScript. Una recarga crea una instancia nueva y descarta publicaciones, comentarios, likes, perfil e imágenes modificados. Un enlace a una publicación creada localmente deja de existir tras recargar.
+El mapper valida tipos y envelopes. Una respuesta inesperada es un error recuperable, no una lista vacía. HTML/código se muestran como texto de React: no se utiliza dangerouslySetInnerHTML ni se ejecutan snippets. Se conservan espacios, tabs, indentación y saltos de línea.
 
-### Publicaciones y adjuntos
+### Feed, perfil y caché compartido
 
-CreatePost acepta texto, código o adjuntos: cualquiera de los tres permite publicar sin exigir los otros. Los espacios solos no son contenido válido. El editor opcional conserva código y lenguaje al ocultarlo; el código y el HTML se muestran como texto, nunca se ejecutan.
+DataProvider crea publicationsStore, observado con useSyncExternalStore. Hay una entidad por post/comentario y listas separadas de IDs: feed, user:<username> y comments:<postId>. Home, Profile y Thread leen las mismas entidades; likes, borrados y contadores se sincronizan sin copias independientes. useData superpone los campos públicos actuales del autor propio desde AuthContext.
 
-Al publicar se agrega la tarjeta al feed y se limpia el borrador. En el menú de las tarjetas propias se puede abrir EditPostModal; también se pueden editar los comentarios propios. Guardar mantiene el ID, fecha de creación, likes y respuestas, y muestra la marca Edited. Cancelar descarta los cambios del borrador. El servicio comprueba la propiedad antes de editar. No hay eliminación de publicaciones.
+usePublicationList y PublicationList comparten carga, vacío, errores y Load More. Se envían page/limit (20 por página) y se respeta hasMore, sin inventar total/totalPages. Se conserva el orden del backend y se deduplican IDs entre páginas. Los comentarios conservan orden cronológico ascendente, incluyendo nuevas respuestas confirmadas. No hay infinite scroll ni consultas de comentarios por cada tarjeta del feed.
 
-AttachmentPicker permite seleccionar varios archivos y useAttachments administra validación, previews y limpieza:
+Las solicitudes de página en curso se comparten, incluido StrictMode. Al salir de una lista/detalle se cancela su lectura si no tiene consumidores. Logout/cambio de cuenta descarta el store anterior y sus operaciones. Las respuestas tardías no resucitan posts borrados ni pisan likes/contadores confirmados. Se utilizan versiones independientes para likes y commentsCount.
 
-- Imágenes PNG, JPG, WebP o GIF, hasta **10 MB por imagen**, comprobando que se puedan decodificar.
-- Archivos generales de hasta **25 MB por archivo**.
-- Los archivos generales se ofrecen como descargas con su nombre original y tipo application/octet-stream, sin previsualizar HTML u otros documentos ejecutables.
-- Los recursos guardados tienen URLs independientes de las del borrador. Cancelar una edición no elimina los adjuntos publicados; reemplazarlos o quitarlos al guardar libera los recursos que dejan de usarse.
+La paginación también limita el cliente al offset máximo 100000 y limit 1–50; no envía páginas fuera del contrato y muestra cuándo se alcanza el límite de la vista. Un 404 POST_NOT_FOUND confirmado al leer detalle o comentarios retira la entidad y sus referencias del caché para no dejar tarjetas obsoletas.
 
-No se impone un límite de caracteres ni de cantidad de adjuntos sin acordarlo con backend. Los archivos permanecen únicamente en memoria durante esta visita; no se suben a ningún servidor.
+El caché se conserva durante la navegación y las mutaciones propias lo sincronizan. No hay polling ni actualización en tiempo real de cambios ajenos; una recarga vuelve a consultar. Las páginas por offset pueden desplazarse por writes concurrentes: se deduplica y, tras un borrado, se invalida/refresca la primera página visible afectada. No se promete una instantánea estable entre páginas.
 
-### Comentarios y likes
+### Crear y borrar posts
 
-ThreadPage mantiene las sidebars, muestra el elemento seleccionado y sus respuestas directas, y permite abrir hilos anidados. Incluye enlaces al post original y al comentario padre. El botón superior vuelve al origen por historial; en una entrada directa vuelve al padre, Home o Profile según corresponda. IDs inexistentes o comentarios de otro post muestran NotFound. Reply enfoca el formulario sin agregar una entrada al historial.
+CreatePost admite texto, código solo o ambos. Valida content hasta 1000 unidades UTF-16, codeSnippet hasta 5000 y language hasta 50. Exige contenido significativo y lenguaje cuando hay código. Sin código envía language vacío; un snippet de espacios se rechaza. El body incluye exclusivamente content, codeSnippet string y language, sin author, IDs, contadores, timestamps ni attachments.
 
-CommentForm publica texto o adjuntos en el estado compartido, actualiza el contador y limpia el borrador. Los likes de posts y comentarios funcionan localmente. La búsqueda de GIFs mediante GIPHY sigue deshabilitada; se puede adjuntar un GIF propio desde el selector de imágenes.
+El límite JSON de 16 KiB del backend sigue vigente; un 413 conserva el borrador aunque los límites de caracteres sean válidos. Un ref y el store bloquean dobles envíos. Solo una respuesta confirmada limpia el formulario e inserta el post retornado una vez en feed y listas propias ya cargadas. Los errores de código abren su editor para poder corregirlos.
+
+Solo el autor ve Delete post. Se pide confirmación y, tras 204 sin body, se eliminan post, comentarios y referencias del caché. Se presentan errores de autorización, inexistencia, red y servidor. La autorización y limpieza transaccional son responsabilidad del backend.
+
+### Likes
+
+Desde isLiked se elige PUT /posts/:id/like o DELETE de la misma ruta. No hay endpoint toggle, body ni identificador de usuario enviado. Ambos devuelven 200 con estado. Se esperan likedByMe y likesCount y se actualizan juntos, sin sumar/restar a ciegas ni optimismo.
+
+El bloqueo compartido por post impide solicitudes solapadas desde distintas tarjetas/clicks. Los fallos conservan ambos valores. Las lecturas autenticadas recuperan likedByMe; invitados pueden leer, pero deben iniciar sesión para interactuar.
+
+Likes y borrados anuncian su progreso mediante role=status y aria-busy sin reemplazar la página. Borrar un post bloquea likes y cambios de comentarios; el borrado espera a las mutaciones existentes. Solo la fila del comentario que se está borrando muestra Deleting; el formulario no se etiqueta Publishing durante otra operación.
+
+### Comentarios y contadores
+
+Thread carga GET /posts/:id y GET /posts/:id/comments al abrirse. Crear envía solo { content }, recortado, significativo y hasta 500 unidades UTF-16. Se conserva el borrador ante fallos, se limpia tras éxito y se muestra el comentario del servidor. No se implementan respuestas anidadas, likes/edición de comentarios ni adjuntos.
+
+Solo el autor del comentario ve Delete comment; ser dueño del post no concede ese permiso. Se pide confirmación y se elimina tras 204. Una exclusión por post evita solapar altas/bajas de comentarios. Tras una baja se refresca la página afectada para compensar cambios de offsets.
+
+Después de crear/borrar se consulta el detalle para obtener commentsCount real y sincronizar todas las vistas. Si la mutación fue confirmada pero esa lectura falla, el resultado se conserva como éxito; se informa el problema y se ofrece Refresh count. Ese botón solo hace GET: no repite POST ni inventa un contador. No hay reintentos automáticos de mutaciones; si se pierde una respuesta, volver a consultar antes de reenviar para evitar duplicados.
+
+### Funciones anteriores y límites de API
+
+Los botones de adjuntos conservan iconos/estilos, pero están deshabilitados y explican que no hay soporte. No hay inputs de archivos ni edición de posts/comentarios activa. Replies en Profile queda deshabilitada. La URL histórica /posts/:postId/comments/:commentId redirige al post y a su conversación plana.
+
+localData.js, previewPosts.js, EditPostModal y los componentes anteriores de adjuntos se conservan como código histórico, sin imports en los flujos activos de Home, Profile, Thread y formularios de publicación. No hay mocks activos, fallback falso cuando falla el backend ni persistencia paralela del contenido en localStorage.
 
 ### Perfil
 
-ProfilePage obtiene el perfil local compartido y permite alternar Posts y Replies. Sidebar muestra el usuario autenticado real. EditProfileModal conserva su comportamiento local y todavía no modifica la cuenta de la API: guarda nombre, username sin @, bio, ubicación, banner y foto durante la visita; los cambios de autor se reflejan también en las publicaciones y respuestas locales propias.
+ProfilePage y EditProfileModal consumen la cuenta real como se documenta en Perfil y edición conectados. Sidebar y los componentes que muestran al usuario actual se sincronizan mediante AuthContext. Posts es remoto y paginado; Replies está deshabilitada.
 
-El diálogo nativo mantiene el foco dentro y bloquea el scroll del fondo. Location aparece debajo de Bio. El avatar se superpone al banner; hover o foco oscurecen las imágenes y muestran sus controles. En dispositivos sin hover, los iconos permanecen visibles. También se pueden quitar las imágenes.
+El diálogo nativo conserva foco, bloqueo de scroll y distribución. El avatar se superpone a la decoración del banner. Los controles de subida se muestran deshabilitados; Avatar URL permite cambiar o limpiar el avatar. No hay edición de Location ni banner porque el backend no los admite.
 
-Banner y foto aceptan PNG, JPG o WebP de hasta **10 MB**, comprobando que se puedan abrir. Una selección inválida mantiene la anterior y muestra un error asociado. Guardar espera las comprobaciones pendientes; cancelar descarta el borrador sin modificar el perfil. Al reabrir se muestran los datos guardados durante la visita. No hay campos de contraseña en este modal.
+No se suben imágenes binarias en este flujo. Los controles de adjuntos de posts/comentarios también están deshabilitados. No hay campos de contraseña en el modal de perfil; se editan únicamente en Settings.
 
 ### Apariencia y autenticación
 
@@ -257,7 +330,7 @@ Settings contiene las pestañas Appearance y Password, con relaciones accesibles
 
 Elegir Light/Dark o Small/Medium/Large aplica y guarda la preferencia inmediatamente. Se usan data-theme y data-font-size, y las claves coffee-zone-theme y coffee-zone-font-size. index.html las restaura antes de React y CSS; valores inválidos o almacenamiento inaccesible mantienen Dark y Medium. Los fallos de cada preferencia son independientes y no impiden aplicar el cambio durante la visita.
 
-Login y registro están conectados a la API como se documenta arriba. Password conserva la validación local e informa que el cambio remoto está pendiente. Remember me y Forgot password? siguen deshabilitados. Los datos sensibles del borrador de Password se descartan al salir de su pestaña o cerrar sesión. Logout está disponible en Sidebar tanto en escritorio como en navegación compacta/móvil.
+Login, registro y Password están conectados a la API. Remember me y Forgot password? siguen deshabilitados. Los datos sensibles del borrador de Password se descartan al salir de su pestaña o cerrar sesión. Logout está disponible en Sidebar tanto en escritorio como en navegación compacta/móvil. Las preferencias de apariencia son independientes del perfil y de la sesión.
 
 RightSidebar mantiene la búsqueda y Follow deshabilitados, con tendencias estáticas. No se simulan esas acciones.
 
@@ -291,22 +364,24 @@ BrandLogo alterna las versiones claras/oscuras y usa el símbolo en espacios com
 
 Para agregar una página, crear su componente en pages/, importarlo en AppRouter.jsx y agregar una Route dentro del layout correspondiente. Si debe aparecer en la navegación principal, actualizar navigationItems en Sidebar.jsx. Revisar entrada directa, navegación y responsive.
 
-## Integrar la API en el futuro
+## Funciones pendientes
 
-La capa local separa las operaciones de datos de los formularios. Al conectar backend, habrá que reemplazar su implementación por servicios HTTP y adaptar carga, errores y actualización del estado compartido, manteniendo los componentes cuando los contratos lo permitan.
+No se implementan edición de posts/comentarios, replies anidadas, likes de comentarios, archivos/GIFs, listas de replies por usuario, banner/location, seguimiento ni estadísticas sociales. Requieren endpoints nuevos; no se simula persistencia ni se modifica el backend en esta entrega.
 
-Antes de hacerlo, acordar endpoints, campos, IDs, paginación, autenticación, permisos, formatos de error y transporte de archivos con backend. Los blobs locales deberán reemplazarse por archivos enviados y URLs proporcionadas por el servidor. Las comprobaciones del cliente no sustituyen validación ni autorización del servidor. No se asume que conectar la API sea un reemplazo automático sin esos acuerdos.
+## Validación y limitaciones
 
-## Validación y pendientes
+- Suite actual de unidad/DOM: **244 pruebas aprobadas**, frente a 232 al iniciar la auditoría (12 nuevas). Se reutilizan node:test, Vite y jsdom, sin nuevas dependencias. Cubren contratos, mapeos, paginación acotada/deduplicada, formularios, propiedad, confirmaciones, 204, likes, comentarios, contadores, errores, StrictMode, cancelaciones, respuestas tardías y accesibilidad de estados/teclado.
+- Las pruebas de unidad/DOM usan fetch simulado, sin red ni secretos. El fixture separa tráfico de publicaciones del tráfico de cuenta para conservar las aserciones de sesión/perfil. dialog.showModal/close se simulan solo en jsdom y no verifican apariencia, top layer ni foco atrapado.
+- Verificación HTTP adicional con los servicios reales de frontend, sessionStore/publicationsStore y el backend existente contra MongoMemoryReplSet local **de un nodo**, base única cz_frontend_publications_<uuid>. Se ignoraron .env y las URI de aplicación/testing; no se usaron Atlas, coffeezone ni test. Pasaron registro/Login de dos cuentas desechables, feed/perfil paginados, texto/código con indentación intacta, likes y JWT opcional, comentarios, propiedad, contadores, 204 y limpieza transaccional al borrar un post. OPTIONS permitió PUT/DELETE. HTTP, Mongoose y MongoDB temporal se cerraron en finally. No es una prueba de failover multinodo.
+- Se conservan las verificaciones previas de perfil/contraseña: persistencia, cambio de username, duplicados, contraseña anterior rechazada, nueva aceptada y JWT previo vigente. No se modificaron credenciales reales.
+- No se completó un recorrido visual: la herramienta informó The browser access host is unavailable. Quedan pendientes revisión nativa de foco/confirmaciones, responsive y CORS desde navegador real; DOM/HTTP no sustituyen esa revisión.
+- Auditoría final reproducible: npm run test:integration aprobó **12 pruebas HTTP separadas** (11 etapas y su contenedor), con Vite y API health en 200, dos usuarios, restauración de sesión, perfil/contraseña, publicaciones, interacciones, propiedad, cascada y CORS. Las suites de backend, sin modificar sus archivos, conservaron **636 + 8 pruebas aprobadas**. La revisión de archivos de texto versionados/pendientes no detectó valores de las credenciales locales, claves privadas, .env ni artefactos generados; el lockfile de dependencias no cambió.
+- Estado de entrega: funcionalidad MVP implementada y verificada mediante pruebas automatizadas/HTTP real aislado. La aceptación visual y la verificación end-to-end en navegador real siguen pendientes. Matriz completa: [auditoría final](docs/mvp-audit.md).
+- Cambios externos aparecen al volver a consultar/recargar, y la paginación por offset puede desplazarse. No hay websocket, polling ni reintento automático de writes.
+- Se implementaron las cuatro tareas: feed, CreatePost, likes y comentarios, además de publicaciones por usuario y borrado. Se preservaron autenticación, perfil, contraseña y apariencia. No se modificó backend ni se hizo stage, commit, push o merge.
 
-- Vite, lint y build verificados sin backend y sin nuevas dependencias.
-- 32 comprobaciones de servicios locales: datos iniciales e independientes, creación/edición, propiedad, respuestas anidadas, likes, perfil compartido, archivos descargables, limpieza de recursos y reinicio.
-- 65 comprobaciones DOM de los flujos locales: publicaciones, snippets, edición y cancelación, adjuntos, límites e imágenes inválidas, respuestas anidadas, doble envío, perfil y propagación del autor, cancelación y eliminación de imágenes, recursos temporales y ausencia de persistencia del contenido.
-- 144 casos responsive mediante iframes: editor con adjuntos, tarjetas publicadas, modal de edición y controles de imágenes del perfil, en ambos temas, los tres tamaños y 1440, 1024, 768, 600, 390 y 320 px, sin overflow horizontal de página. Otros 24 casos en pantallas de 390/320 × 430 px comprobaron las acciones de ambos modales mediante scroll interno.
-- Recarga real comprobada: el hilo de una publicación nueva deja de existir, Home y Profile vuelven a sus fixtures, campos e imágenes del perfil se reinician y solo la apariencia sigue almacenada.
-- Tras corregir claves repetidas entre la tarjeta seleccionada y el formulario del hilo, pasaron 30 comprobaciones adicionales de creación, edición, likes, respuestas, perfil, navegación por todos los hilos iniciales y limpieza de las preferencias usadas en las pruebas, sin tarjetas residuales ni errores React. Lint y build volvieron a pasar; no hubo solicitudes de API.
-- Las pruebas anteriores de apariencia y validación de autenticación siguen siendo referencias de esas áreas; los antiguos avisos de formularios sin publicación fueron reemplazados por la funcionalidad local.
-- Queda pendiente la revisión visual y con teclado/puntero nativos: el navegador integrado está oculto y no permite capturas ni interacción nativa fiable. Las pruebas DOM, eventos sintéticos e iframes no sustituyen esa revisión, incluido el selector nativo y los gestos táctiles.
-- Autenticación/sesión: 145 pruebas automatizadas pasan, incluidas las 91 del cliente HTTP existentes, 34 del store/rutas y 20 DOM de los componentes reales mediante Vite + jsdom (dependencia solo de desarrollo). Usan fetch simulado; no cargan secretos ni crean usuarios o bases de datos. Incluyen Login, Sign Up, validaciones, duplicados, rate limiting, red, restauración, StrictMode, expiración, Logout, cancelación, cachés y respuestas tardías.
-- El control de navegador integrado y la alternativa nativa no pudieron conectarse al pipe de Computer Use (`os error 2`). No se realizó verificación de navegador real ni se crearon cuentas en Atlas. Las pruebas DOM no sustituyen la revisión visual, CORS ni el recorrido real contra una API aislada.
-- La publicación remota, edición remota de perfil/contraseña, almacenamiento de archivos y GIPHY siguen pendientes. Esta tarea no implementa perfiles, posts o comentarios remotos.
+### Archivos de esta integración
+
+Nuevos: services/postsApi.js, commentsApi.js, publicationMapping.js y publicationsStore.js; hooks/usePublicationList.js; components/posts/PublicationList.jsx y UnsupportedAttachments.jsx; utils/publicationValidation.js; test/publicationsApi.test.js y publicationsStore.test.js; test-support/publicationFixtures.js.
+
+Modificados: DataProvider, useData, HomePage, ProfilePage, ThreadPage, CreatePost, PostCard, CommentForm, AppRouter, layout.css, eslint.config.js, README y authUi.test.js. Los cambios pendientes anteriores de perfil y contraseña permanecen junto a esta integración.

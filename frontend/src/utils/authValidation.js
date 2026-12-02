@@ -54,14 +54,20 @@ export function validateRegister(values) {
 export function validatePasswordChange(values) {
   const errors = {};
 
-  if (!values.currentPassword) {
+  if (!values.currentPassword.trim()) {
     errors.currentPassword = 'Enter your current password.';
+  } else if (new TextEncoder().encode(values.currentPassword).length > 72) {
+    errors.currentPassword = 'Password must not exceed 72 UTF-8 bytes.';
   }
 
-  if (!values.newPassword) {
+  if (!values.newPassword.trim()) {
     errors.newPassword = 'Enter your new password.';
-  } else if (values.newPassword.length < 8 || !/[a-zA-Z]/.test(values.newPassword) || !/[0-9]/.test(values.newPassword)) {
-    errors.newPassword = 'Use at least 8 characters, including a letter and a number.';
+  } else if ([...values.newPassword].length < 8) {
+    errors.newPassword = 'Password must contain at least 8 characters.';
+  } else if (new TextEncoder().encode(values.newPassword).length > 72) {
+    errors.newPassword = 'Password must not exceed 72 UTF-8 bytes.';
+  } else if (values.currentPassword === values.newPassword) {
+    errors.newPassword = 'New password must differ from the current password.';
   }
 
   if (!values.confirmPassword) {

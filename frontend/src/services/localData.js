@@ -27,10 +27,11 @@ function findItem(items, id) {
   }
 }
 
-export function createLocalServices() {
-  let snapshot = structuredClone({ profile: previewProfile, posts: [...homePosts, ...profilePosts] });
+export function createLocalServices({ getProfile } = {}) {
+  let snapshot = structuredClone({ profile: getProfile ? getProfile() : previewProfile, posts: [...homePosts, ...profilePosts] });
   const listeners = new Set();
   const ownedUrls = new Set();
+  const currentProfile = () => getProfile ? getProfile() : snapshot.profile;
 
   function createUrl(file, kind) {
     const url = URL.createObjectURL(kind === 'image' ? file : new Blob([file], { type: 'application/octet-stream' }));
@@ -86,7 +87,7 @@ export function createLocalServices() {
       const post = {
         ...postFields(values),
         id: crypto.randomUUID(),
-        author: snapshot.profile,
+        author: currentProfile(),
         createdAt: new Date().toISOString(),
         likesCount: 0,
         isLiked: false,
@@ -98,7 +99,7 @@ export function createLocalServices() {
     async updatePost(id, values) {
       const post = findItem(snapshot.posts, id);
       if (!post) throw new Error('This post is no longer available.');
-      if (post.author.id !== snapshot.profile.id) throw new Error('You can only edit your own posts.');
+      if (post.author.id !== currentProfile().id) throw new Error('You can only edit your own posts.');
       const fields = postFields(values);
       publish({ ...snapshot, posts: mapItems(snapshot.posts, item => item.id === id ? { ...item, ...fields, editedAt: new Date().toISOString() } : item) });
     },
@@ -107,7 +108,7 @@ export function createLocalServices() {
       const comment = {
         ...postFields(values),
         id: crypto.randomUUID(),
-        author: snapshot.profile,
+        author: currentProfile(),
         createdAt: new Date().toISOString(),
         likesCount: 0,
         isLiked: false,

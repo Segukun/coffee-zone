@@ -12,6 +12,7 @@
     "build": "vite build",
     "lint": "eslint . --max-warnings 0",
     "test": "node --test",
+    "test:integration": "node --test integration/mvp.integration.js",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -1,7 +1,10 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import AuthField from '../components/auth/AuthField.jsx';
 import { validatePasswordChange } from '../utils/authValidation.js';
+import { authFeedback } from '../utils/authFeedback.js';
+import usersApi from '../services/usersApi.js';
+import { ApiError } from '../services/ApiError.js';
 
 const tabs = ['appearance', 'password'];
 const themeOptions = [
@@ -16,10 +19,14 @@ const fontSizeOptions = [
 
 function PasswordForm() {
   const formId = useId();
+  const requestRef = useRef(null);
+  const [saving, setSaving] = useState(false);
   const [values, setValues] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const [errors, setErrors] = useState({});
   const [notice, setNotice] = useState('');
   const [resetCount, setResetCount] = useState(0);
+
+  useEffect(() => () => requestRef.current?.abort(), []);
 
   function handleChange(event) {
     const { name, value } = event.target;
@@ -28,21 +35,47 @@ function PasswordForm() {
     setNotice('');
   }
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
+    if (requestRef.current) return;
+    const form = event.currentTarget;
     const nextErrors = validatePasswordChange(values);
     setErrors(nextErrors);
     setNotice('');
     const firstInvalidField = Object.keys(nextErrors)[0];
     if (firstInvalidField) {
-      event.currentTarget.elements.namedItem(firstInvalidField).focus();
+      form.elements.namedItem(firstInvalidField).focus();
       return;
     }
 
-    setNotice('No password was changed. Your current password has not been verified; the authentication API is not connected yet.');
+    const controller = new AbortController();
+    requestRef.current = controller;
+    setSaving(true);
+    try {
+      const result = await usersApi.changePassword({ currentPassword: values.currentPassword, newPassword: values.newPassword }, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (typeof result?.data?.message !== 'string') throw new ApiError('The API returned an unexpected password response.', { code: 'INVALID_RESPONSE' });
+      setValues({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setResetCount(current => current + 1);
+      setNotice('Password updated successfully. Your session remains active.');
+    } catch (error) {
+      if (controller.signal.aborted || error.name === 'AbortError') return;
+      const feedback = authFeedback(error, ['currentPassword', 'newPassword']);
+      if (error.code === 'INVALID_CURRENT_PASSWORD') feedback.fields.currentPassword = 'Current password is incorrect.';
+      setErrors(feedback.fields);
+      setNotice(feedback.message);
+      const firstField = Object.keys(feedback.fields)[0];
+      if (firstField) form.elements.namedItem(firstField).focus();
+    } finally {
+      if (requestRef.current === controller) requestRef.current = null;
+      if (!controller.signal.aborted) setSaving(false);
+    }
   }
 
   function handleReset() {
+    requestRef.current?.abort();
+    requestRef.current = null;
+    setSaving(false);
     setValues({ currentPassword: '', newPassword: '', confirmPassword: '' });
     setErrors({});
     setNotice('');
@@ -50,7 +83,7 @@ function PasswordForm() {
   }
 
   return (
-    <form className="settings-form" onSubmit={handleSubmit} onReset={handleReset} noValidate aria-label="Change password">
+    <form className="settings-form" onSubmit={handleSubmit} onReset={handleReset} noValidate aria-label="Change password" aria-busy={saving}>
       <div className="settings-password-fields" key={resetCount}>
         <AuthField
           id={`${formId}-current-password`}
@@ -60,6 +93,7 @@ function PasswordForm() {
           autoComplete="current-password"
           value={values.currentPassword}
           onChange={handleChange}
+          readOnly={saving}
           error={errors.currentPassword}
         />
         <AuthField
@@ -68,9 +102,10 @@ function PasswordForm() {
           label="New Password"
           type="password"
           autoComplete="new-password"
-          hint="Use at least 8 characters, including a letter and a number."
+          hint="Use at least 8 characters and no more than 72 UTF-8 bytes."
           value={values.newPassword}
           onChange={handleChange}
+          readOnly={saving}
           error={errors.newPassword}
         />
         <AuthField
@@ -81,14 +116,15 @@ function PasswordForm() {
           autoComplete="new-password"
           value={values.confirmPassword}
           onChange={handleChange}
+          readOnly={saving}
           error={errors.confirmPassword}
         />
       </div>
-      <p className="settings-preview-note">Design preview · password changes are not connected yet. Leaving this tab clears these fields.</p>
+      <p className="settings-preview-note">Changing your password does not revoke existing sessions. Leaving this tab clears these fields.</p>
       <p className="settings-notice" role="status">{notice}</p>
       <footer className="settings-actions">
         <button className="settings-secondary" type="reset">Cancel</button>
-        <button className="settings-submit" type="submit">Change Password</button>
+        <button className="settings-submit" type="submit" disabled={saving}>{saving ? 'Changing password...' : 'Change Password'}</button>
       </footer>
     </form>
   );

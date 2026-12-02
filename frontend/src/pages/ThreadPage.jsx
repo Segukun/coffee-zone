@@ -3,80 +3,41 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { IoArrowBackOutline } from 'react-icons/io5';
 import CommentForm from '../components/comments/CommentForm.jsx';
 import PostCard from '../components/posts/PostCard.jsx';
+import PublicationList from '../components/posts/PublicationList.jsx';
 import useData from '../hooks/useData.js';
-import { findThread } from '../services/localData.js';
-import NotFoundPage from './NotFoundPage.jsx';
+import useAuth from '../hooks/useAuth.js';
+import { authFeedback } from '../utils/authFeedback.js';
 
 export default function ThreadPage() {
-  const { postId, commentId } = useParams();
-  const location = useLocation();
-  const navigate = useNavigate();
-  const headingRef = useRef(null);
-  const { posts, profile } = useData();
-  const thread = findThread(posts, postId, commentId);
-  const post = thread?.post;
-  const selected = thread?.selected;
-  const parent = thread?.parent;
-  const postPath = `/posts/${postId}`;
-  const parentPath = parent && parent !== post ? `${postPath}/comments/${parent.id}` : postPath;
-  const fallbackPath = commentId ? parentPath : post?.author.id === profile.id ? '/profile' : '/';
+  const { postId } = useParams(), location = useLocation(), navigate = useNavigate(), headingRef = useRef(null);
+  const { posts, services, details, countErrors } = useData();
+  const { status } = useAuth();
+  const ready = !['initializing', 'authenticating'].includes(status);
+  const detail = details[postId], post = posts[postId];
+  const postReady = Boolean(post);
+  useEffect(() => { if (ready) return services.watchPost(postId); }, [postId, ready, services]);
+  useEffect(() => { if (postReady) headingRef.current?.focus(); }, [postId, postReady]);
+  useEffect(() => { window.scrollTo(0, 0); }, [postId]);
 
-  useEffect(() => {
-    headingRef.current?.focus();
-    window.scrollTo(0, 0);
-  }, [postId, commentId]);
+  if (detail?.status === 'deleted' || detail?.error?.status === 404) return <section className="session-status"><h1>Post not found</h1><p>This publication is no longer available.</p><Link to="/">Back to Home</Link></section>;
+  if (!post) return <section className="session-status">
+    {detail?.status === 'error' ? <><p role="alert">{authFeedback(detail.error, []).message}</p><button className="outline-link" type="button" onClick={() => services.loadPost(postId, { force: true })}>Try again</button></>
+      : <p role="status">Loading publication...</p>}
+  </section>;
 
-  function handleBack() {
-    if (location.state?.threadFrom) {
-      navigate(-1);
-    } else {
-      navigate(fallbackPath);
-    }
-  }
-
-  if (!selected) return <NotFoundPage />;
-
-  const comments = selected.comments ?? [];
-
-  return (
-    <>
-      <header className="thread-page-header">
-        <button className="thread-back" type="button" aria-label="Go back" onClick={handleBack}>
-          <IoArrowBackOutline className="icon" size={24} aria-hidden="true" focusable="false" />
-        </button>
-        <div>
-          <h1 ref={headingRef} tabIndex={-1}>{commentId ? 'Comment' : 'Post'}</h1>
-          <p>Keep the conversation going</p>
-        </div>
-      </header>
-      {commentId && (
-        <nav className="thread-context" aria-label="Conversation context">
-          <Link to={postPath} state={{ threadFrom: location.pathname }}>View original post</Link>
-          <span>Replying to @{parent.author.username}</span>
-          {parent !== post && <Link to={parentPath} state={{ threadFrom: location.pathname }}>View parent comment</Link>}
-        </nav>
-      )}
-      <PostCard key={selected.id} post={selected} isComment={Boolean(commentId)} isDetail />
-      <CommentForm key={`reply-${selected.id}`} replyingTo={selected.author.username} parentId={selected.id} />
-      <section className="thread-comments" aria-labelledby="thread-comments-heading">
-        <header className="thread-comments-header">
-          <h2 id="thread-comments-heading">{commentId ? 'Replies' : 'Comments'} <span>{comments.length}</span></h2>
-        </header>
-        {comments.length > 0 ? (
-          <ul className="post-list">
-            {comments.map(comment => (
-              <li key={comment.id}>
-                <PostCard post={comment} isComment threadPath={`${postPath}/comments/${comment.id}`} />
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <div className="thread-empty">
-            <h3>No replies yet</h3>
-            <p>Be the first to join this conversation.</p>
-          </div>
-        )}
-      </section>
-    </>
-  );
+  return <>
+    <header className="thread-page-header">
+      <button className="thread-back" type="button" aria-label="Go back" onClick={() => location.state?.threadFrom ? navigate(-1) : navigate('/')}>
+        <IoArrowBackOutline className="icon" size={24} aria-hidden="true" focusable="false" />
+      </button><div><h1 ref={headingRef} tabIndex={-1}>Post</h1><p>Keep the conversation going</p></div>
+    </header>
+    <PostCard post={post} isDetail />
+    {detail?.status === 'error' && !countErrors[postId] && <p className="profile-preview-note" role="alert">Unable to refresh this publication. <button type="button" className="auth-text-button" onClick={() => services.loadPost(postId, { force: true })}>Try again</button></p>}
+    <CommentForm key={postId} replyingTo={post.author?.username} postId={postId} />
+    <section className="thread-comments" aria-labelledby="thread-comments-heading">
+      <header className="thread-comments-header"><h2 id="thread-comments-heading">Comments <span>{post.commentsCount}</span></h2></header>
+      {countErrors[postId] && <div className="publication-feedback"><p role="alert">Your comment change was saved, but the comment count could not be refreshed.</p><button className="outline-link" type="button" onClick={() => services.refreshCount(postId)}>Refresh count</button></div>}
+      <PublicationList listKey={'comments:' + postId} isComments emptyText="No comments yet. Be the first to join this conversation." />
+    </section>
+  </>;
 }

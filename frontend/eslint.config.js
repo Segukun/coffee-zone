@@ -28,7 +28,7 @@ export default defineConfig([
     languageOptions: { globals: globals.node },
   },
   {
-    files: ['test/**/*.js'],
+    files: ['test/**/*.js', 'test-support/**/*.js', 'integration/**/*.js'],
     languageOptions: { globals: globals.node },
   },
 ]);

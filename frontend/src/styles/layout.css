@@ -2036,3 +2036,14 @@
     right: var(--space-4);
   }
 }
+.publication-feedback {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
+.post-author h3 a {
+  color: inherit;
+  text-decoration: none;
+}

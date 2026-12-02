@@ -1,4 +1,5 @@
 import { ApiError } from './ApiError.js';
+import { readProfile } from './profileResponse.js';
 
 export const sessionStorageKey = 'coffee-zone-session-token';
 
@@ -7,14 +8,7 @@ function abortError() {
 }
 
 function readUser(result) {
-  const user = result?.data?.user;
-  if (!user || typeof user.id !== 'string' || !user.id || typeof user.name !== 'string'
-    || typeof user.username !== 'string' || typeof user.email !== 'string') {
-    throw new ApiError('The API returned an unexpected account response.', { code: 'INVALID_RESPONSE' });
-  }
-  // Keep only public account fields, even if a future response includes extra data.
-  return Object.fromEntries(['id', 'name', 'username', 'email', 'bio', 'avatar', 'createdAt', 'updatedAt']
-    .filter(key => user[key] !== undefined).map(key => [key, user[key]]));
+  return readProfile(result, { privateProfile: true });
 }
 
 export function createSessionStore({ client, authApi, usersApi, getStorage = () => globalThis.sessionStorage }) {
@@ -29,6 +23,8 @@ export function createSessionStore({ client, authApi, usersApi, getStorage = () 
   let initialized = false;
   let consumers = 0;
   let expiryTimer;
+  let userVersion = 0;
+  let profileUpdate = null;
 
   function publish(changes) {
     snapshot = { ...snapshot, ...changes };
@@ -55,6 +51,8 @@ export function createSessionStore({ client, authApi, usersApi, getStorage = () 
     sessionController = new AbortController();
     initialization = null;
     loginRequest = null;
+    profileUpdate = null;
+    userVersion++;
   }
 
   function logout(error = null) {
@@ -177,13 +175,36 @@ export function createSessionStore({ client, authApi, usersApi, getStorage = () 
   }
 
   async function refreshUser({ signal } = {}) {
+    if (profileUpdate) return profileUpdate;
     if (snapshot.status !== 'authenticated') throw new ApiError('Please log in to continue.', { code: 'AUTH_TOKEN_MISSING' });
     const id = revision;
+    const version = userVersion;
     const combined = signal ? AbortSignal.any([signal, sessionController.signal]) : sessionController.signal;
     const user = readUser(await usersApi.getMe({ signal: combined }));
     if (id !== revision || combined.aborted) throw abortError();
-    publish({ user });
-    return user;
+    if (version === userVersion) publish({ user });
+    return snapshot.user;
+  }
+
+  function updateUser(values, { signal } = {}) {
+    if (profileUpdate) return profileUpdate;
+    if (snapshot.status !== 'authenticated') return Promise.reject(new ApiError('Please log in to continue.', { code: 'AUTH_TOKEN_MISSING' }));
+    const id = revision;
+    userVersion++;
+    const combined = signal ? AbortSignal.any([signal, sessionController.signal]) : sessionController.signal;
+    profileUpdate = (async () => {
+      try {
+        const user = readUser(await usersApi.updateMe(values, { signal: combined }));
+        if (id !== revision || combined.aborted) throw abortError();
+        if (user.id !== snapshot.user.id) throw new ApiError('The API returned an unexpected account response.', { code: 'INVALID_RESPONSE' });
+        userVersion++;
+        publish({ user });
+        return user;
+      } finally {
+        if (id === revision) profileUpdate = null;
+      }
+    })();
+    return profileUpdate;
   }
 
   return {
@@ -193,6 +214,8 @@ export function createSessionStore({ client, authApi, usersApi, getStorage = () 
     login,
     logout: () => logout(),
     refreshUser,
+    updateUser,
+    getCurrentUser: () => snapshot.user,
     mount() {
       consumers++;
       initialize();
